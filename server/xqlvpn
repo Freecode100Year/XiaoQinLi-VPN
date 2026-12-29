@@ -35,7 +35,7 @@ XRAY_CONFIG = os.environ.get("XQLVPN_XRAY_CONFIG", "/usr/local/etc/xray/config.j
 XRAY = os.environ.get("XQLVPN_XRAY", "xray")
 API = os.environ.get("XQLVPN_API", "127.0.0.1:10085")
 TAG = "xqlvpn"
-DEFAULT_QUOTA_GB = 100
+DEFAULT_QUOTA_GB = 10
 GB = 1024 ** 3
 
 

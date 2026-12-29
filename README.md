@@ -28,7 +28,7 @@ Windows：
 
 ## 限制与规则
 
-- 每个密钥默认每月 100 GB 流量（每台服务器分别计算），每月 1 日自动重置
+- 每个密钥每月 10 GB 流量（每台服务器分别计算），每月 1 日自动重置
 - 服务器屏蔽 BT 下载和发邮件端口，防止滥用导致服务器被封
 - 访问局域网（打印机、路由器）的流量不会经过 VPN，连接期间可能无法访问局域网设备
 
@@ -49,7 +49,7 @@ Windows：
 
 ```
 xqlvpn add 名字              # 新用户，输出的就是密钥
-xqlvpn add 名字 --quota 50   # 每月 50 GB
+xqlvpn add 名字 --quota 20   # 每月 20 GB（默认 10 GB）
 xqlvpn list                  # 所有人本月用量
 xqlvpn disable 名字          # 停用；enable 恢复；del 删除
 xqlvpn export | ...          # 同步到另一台服务器：xqlvpn import <内容>
