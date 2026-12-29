@@ -5,6 +5,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -18,17 +19,19 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** One screen: a big connect button, the state, and the key. */
+/** The main screen: a big connect button, the state, the month's free traffic, the line. */
 public class MainActivity extends Activity implements VpnState.Listener {
     private static final int REQ_VPN = 1;
-    private static final int RED = 0xFFC62828, GREEN = 0xFF2E7D32, GREY = 0xFF757575, AMBER = 0xFFEF6C00;
+    static final int RED = 0xFFC62828, GREEN = 0xFF2E7D32, GREY = 0xFF757575, AMBER = 0xFFEF6C00, BLUE = 0xFF1565C0;
 
-    private TextView button, stateText, detailText, keyText;
-    private LinearLayout keyBox;
+    private TextView button, stateText, detailText, lineText, keyText, usageText;
+    private ProgressBar usageBar;
+    private LinearLayout keyBox, usageBox;
     private EditText keyInput;
 
     @Override
@@ -40,7 +43,7 @@ public class MainActivity extends Activity implements VpnState.Listener {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setPadding(dp(24), dp(40), dp(24), dp(24));
+        root.setPadding(dp(24), dp(36), dp(24), dp(24));
         root.setBackgroundColor(Color.WHITE);
 
         TextView title = text(getString(R.string.app_name), 30, 0xFF212121);
@@ -50,9 +53,9 @@ public class MainActivity extends Activity implements VpnState.Listener {
         button = text("连接", 30, Color.WHITE);
         button.setTypeface(Typeface.DEFAULT_BOLD);
         button.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(dp(200), dp(200));
-        bp.topMargin = dp(40);
-        bp.bottomMargin = dp(24);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(dp(190), dp(190));
+        bp.topMargin = dp(32);
+        bp.bottomMargin = dp(20);
         root.addView(button, bp);
         button.setOnClickListener(v -> toggle());
 
@@ -62,54 +65,94 @@ public class MainActivity extends Activity implements VpnState.Listener {
         detailText.setLineSpacing(0, 1.3f);
         root.addView(detailText);
 
-        // Key: shown shortened when set, an input box when not (or when changing it).
-        keyText = text("", 16, GREY);
+        // This month's free traffic on the built-in servers.
+        usageBox = new LinearLayout(this);
+        usageBox.setOrientation(LinearLayout.VERTICAL);
+        usageBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        usageBar.setMax(1000);
+        usageBox.addView(usageBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)));
+        usageText = text("", 15, GREY);
+        usageBox.addView(usageText);
+        LinearLayout.LayoutParams up = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        up.topMargin = dp(16);
+        root.addView(usageBox, up);
+
+        lineText = text("", 17, 0xFF424242);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(22);
+        root.addView(lineText, lp);
+        Button change = new Button(this);
+        change.setText("更换线路 / 添加节点");
+        change.setTextSize(18);
+        change.setOnClickListener(v -> startActivity(new Intent(this, LinesActivity.class)));
+        root.addView(change, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // The invited key is optional: shown as one line, a box when changing it.
+        keyText = text("", 15, GREY);
         LinearLayout.LayoutParams kp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        kp.topMargin = dp(40);
+        kp.topMargin = dp(30);
         root.addView(keyText, kp);
         keyText.setOnClickListener(v -> showKeyBox(true));
 
         keyBox = new LinearLayout(this);
         keyBox.setOrientation(LinearLayout.VERTICAL);
-        TextView hint = text("请粘贴你的密钥（向肖勤立索取）", 18, 0xFF212121);
+        TextView hint = text("邀请密钥（可选）：有肖勤立给的密钥就填在这里，不受免费额度限制。没有就不用填。", 16, 0xFF424242);
+        hint.setGravity(Gravity.START);
         keyBox.addView(hint);
         keyInput = new EditText(this);
         keyInput.setHint("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx");
-        keyInput.setTextSize(17);
+        keyInput.setTextSize(16);
         keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         keyBox.addView(keyInput, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout row = new LinearLayout(this);
-        Button paste = new Button(this);
-        paste.setText("粘贴");
-        paste.setTextSize(18);
-        paste.setOnClickListener(v -> {
+        row.addView(smallButton("粘贴", v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
-                CharSequence t = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
-                keyInput.setText(t);
+                keyInput.setText(cm.getPrimaryClip().getItemAt(0).coerceToText(this));
             }
-        });
-        Button save = new Button(this);
-        save.setText("保存");
-        save.setTextSize(18);
-        save.setOnClickListener(v -> saveKey());
-        row.addView(paste, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        row.addView(save, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        row.addView(smallButton("保存", v -> saveKey()), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        row.addView(smallButton("删除", v -> setKey("")), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        row.addView(smallButton("取消", v -> showKeyBox(false)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         keyBox.addView(row);
         LinearLayout.LayoutParams kbp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        kbp.topMargin = dp(24);
+        kbp.topMargin = dp(16);
         root.addView(keyBox, kbp);
 
+        TextView ver = text("版本 " + versionName(), 12, 0xFFBDBDBD);
+        LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vp.topMargin = dp(24);
+        root.addView(ver, vp);
+
         ScrollView sv = new ScrollView(this);
+        // Android 15+ draws under the status and navigation bars unless told otherwise.
+        sv.setFitsSystemWindows(true);
+        sv.setBackgroundColor(Color.WHITE);
         sv.setFillViewport(true);
         sv.addView(root);
         setContentView(sv);
 
         testExtras(getIntent());
-        showKeyBox(Prefs.key(this).isEmpty());
+        showKeyBox(false);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
         }
+    }
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private Button smallButton(String label, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(16);
+        b.setOnClickListener(l);
+        return b;
     }
 
     @Override
@@ -117,16 +160,17 @@ public class MainActivity extends Activity implements VpnState.Listener {
         super.onNewIntent(i);
         setIntent(i);
         testExtras(i);
-        showKeyBox(Prefs.key(this).isEmpty());
     }
 
     /** Debug builds only: test address, key and connect from adb (see XqlVpnService). */
     private void testExtras(Intent i) {
-        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0
-                || !i.hasExtra("test_endpoint")) return;
-        Prefs.setTest(this, i.getStringExtra("test_endpoint"), i.getIntExtra("test_server", 1));
-        String k = Prefs.clean(String.valueOf(i.getStringExtra("test_key")));
-        if (!k.isEmpty()) Prefs.setKey(this, k);
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return;
+        if (i.hasExtra("test_endpoint")) {
+            Prefs.setTest(this, i.getStringExtra("test_endpoint"), i.getIntExtra("test_server", 1));
+        }
+        if (i.hasExtra("test_key")) {
+            Prefs.setKey(this, Prefs.clean(String.valueOf(i.getStringExtra("test_key"))));
+        }
         if (i.getBooleanExtra("test_connect", false)) button.post(this::toggle);
     }
 
@@ -145,9 +189,9 @@ public class MainActivity extends Activity implements VpnState.Listener {
 
     private void showKeyBox(boolean show) {
         keyBox.setVisibility(show ? View.VISIBLE : View.GONE);
+        keyText.setVisibility(show ? View.GONE : View.VISIBLE);
         String k = Prefs.key(this);
-        keyText.setVisibility(show || k.isEmpty() ? View.GONE : View.VISIBLE);
-        keyText.setText("密钥：" + (k.length() > 8 ? k.substring(0, 8) + "…" : k) + "　（点这里更换）");
+        keyText.setText(k.isEmpty() ? "有邀请密钥？点这里填写" : "邀请密钥：" + k.substring(0, 8) + "…（点这里更换）");
         if (show) keyInput.setText("");
     }
 
@@ -157,23 +201,20 @@ public class MainActivity extends Activity implements VpnState.Listener {
             Toast.makeText(this, "这不是有效的密钥，请检查后再粘贴", Toast.LENGTH_LONG).show();
             return;
         }
+        setKey(k);
+        Toast.makeText(this, "密钥已保存", Toast.LENGTH_SHORT).show();
+    }
+
+    private void setKey(String k) {
         boolean changed = !k.equals(Prefs.key(this));
         Prefs.setKey(this, k);
         showKeyBox(false);
-        Toast.makeText(this, "密钥已保存", Toast.LENGTH_SHORT).show();
-        if (changed && VpnState.phase != VpnState.Phase.OFF) {
-            XqlVpnService.disconnect(this);
-        }
+        if (changed && VpnState.builtin) XqlVpnService.reconnect(this);
     }
 
     private void toggle() {
         if (VpnState.phase != VpnState.Phase.OFF) {
             XqlVpnService.disconnect(this);
-            return;
-        }
-        if (Prefs.key(this).isEmpty()) {
-            showKeyBox(true);
-            Toast.makeText(this, "请先填写密钥", Toast.LENGTH_LONG).show();
             return;
         }
         Intent ask = VpnService.prepare(this);
@@ -226,9 +267,32 @@ public class MainActivity extends Activity implements VpnState.Listener {
         button.setText(label);
         stateText.setText(state);
         detailText.setText(detail);
+
+        Lines lines = Lines.get(this);
+        boolean builtin = VpnState.phase == VpnState.Phase.OFF ? lines.builtin() : VpnState.builtin;
+        lineText.setText("线路：" + (VpnState.phase == VpnState.Phase.OFF ? lines.label() : VpnState.line));
+        if (builtin && VpnState.used >= 0) {
+            usageBox.setVisibility(View.VISIBLE);
+            if (VpnState.quota > 0) {
+                int permille = (int) Math.min(1000, VpnState.used * 1000 / VpnState.quota);
+                usageBar.setVisibility(View.VISIBLE);
+                usageBar.setProgress(permille);
+                usageBar.setProgressTintList(ColorStateList.valueOf(permille > 900 ? RED : permille > 700 ? AMBER : GREEN));
+                usageText.setText("本月已用 " + VpnState.bytes(VpnState.used) + " / 免费 " + VpnState.bytes(VpnState.quota) + "（每月 1 日重新计算）");
+            } else {
+                usageBar.setVisibility(View.GONE);
+                usageText.setText("本月已用 " + VpnState.bytes(VpnState.used) + "（邀请密钥，不限量）");
+            }
+        } else if (builtin) {
+            usageBox.setVisibility(View.VISIBLE);
+            usageBar.setVisibility(View.GONE);
+            usageText.setText(Prefs.key(this).isEmpty() ? "免费线路：每人每月 10GB，不用注册" : "");
+        } else {
+            usageBox.setVisibility(View.GONE);
+        }
     }
 
-    private TextView text(String s, int sp, int color) {
+    TextView text(String s, int sp, int color) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(sp);
@@ -237,7 +301,7 @@ public class MainActivity extends Activity implements VpnState.Listener {
         return t;
     }
 
-    private int dp(int v) {
+    int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 }

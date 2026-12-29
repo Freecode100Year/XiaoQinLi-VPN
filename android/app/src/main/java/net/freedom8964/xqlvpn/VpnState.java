@@ -15,6 +15,11 @@ final class VpnState {
     static volatile String server = "";
     static volatile long latencyMs;
     static volatile long up, down;
+    /** The chosen line's name; whether it is the built-in servers. */
+    static volatile String line = "";
+    static volatile boolean builtin = true;
+    /** This month's traffic on the built-in servers (bytes; quota 0 = unlimited; -1 = unknown). */
+    static volatile long used = -1, quota = -1;
     /** Why the last connection ended, or null. */
     static volatile String error;
 

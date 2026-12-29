@@ -3,8 +3,11 @@ package vpn
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,36 +22,86 @@ import (
 	_ "github.com/xtls/xray-core/main/distro/all"
 )
 
-// ErrKey means the servers answer but refuse the key: wrong, deleted, paused or over quota.
-var ErrKey = errors.New("key refused")
+var (
+	// ErrKey means the servers answer but refuse the key: wrong, deleted, paused or over quota.
+	ErrKey = errors.New("key refused")
+	// ErrUnreachable means no server address could be reached at all.
+	ErrUnreachable = errors.New("no server reachable")
+	// ErrFreeUsedUp: this month's free traffic of this device is used up.
+	ErrFreeUsedUp = errors.New("free quota used up")
+	// ErrFreePool: the server's free traffic for everybody is used up this month.
+	ErrFreePool = errors.New("free pool used up")
+)
 
-// ErrUnreachable means no server address could be reached at all.
-var ErrUnreachable = errors.New("no server reachable")
+// NodeError is why none of the user's own nodes worked.
+type NodeError struct{ Err error }
+
+func (e *NodeError) Error() string { return "节点连不上：" + e.Err.Error() }
+func (e *NodeError) Unwrap() error { return e.Err }
 
 const probeURL = "https://www.gstatic.com/generate_204"
+
+// SignupKey is the public key every copy of the app knows: the servers let it reach only
+// their sign-up service, at the made-up host signup.xqlvpn.
+const SignupKey = "6f1c2a9e-4b7d-4e35-9a10-2d8c5e7f3b41"
+
+const signupBase = "http://signup.xqlvpn"
+
+// NewKey makes a random key (UUID v4), as each device's free key.
+func NewKey() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// Usage is the key's traffic this month, as the server counts it.
+type Usage struct {
+	OK     bool   `json:"ok"`
+	Used   int64  `json:"used"`
+	Quota  int64  `json:"quota"` // 0 = unlimited
+	Free   bool   `json:"free"`
+	Reason string `json:"reason"`
+}
 
 // Status is what the app shows.
 type Status struct {
 	State    string // "connecting", "connected", "reconnecting", "error", "stopped"
 	Server   string
 	Latency  time.Duration
-	Up, Down int64 // bytes this session
+	Up, Down int64  // bytes this session
+	Usage    *Usage // built-in servers; nil for the user's own nodes
 	Err      error
+}
+
+// target is one thing to connect to: an address of a built-in server, or a node.
+type target struct {
+	name      string
+	addr      string         // for the TCP pre-check; "" = skip (UDP)
+	host      string         // the node's host name (looked up before going live)
+	out       map[string]any // the outbound when connected
+	probeOut  map[string]any // the outbound for the probe, if different
+	signupKey string         // sign this key up during the probe
+	builtin   bool
 }
 
 // Engine runs one Xray instance through the best server and keeps it healthy.
 type Engine struct {
-	Key       string
+	Key       string // built-in servers: the invited key or this device's free key
+	Free      bool   // Key is a free key: sign it up first
+	Nodes     []Node // the user's own nodes; if set, used instead of the built-in servers
 	Mode      Mode
-	SocksPort int               // 0 = pick a free one
-	Override  []Endpoint        // tests: try only these
-	OnStatus  func(Status)      // may be nil
-	Now       func() time.Time  // tests
+	SocksPort int              // 0 = pick a free one
+	Override  []Endpoint       // tests: try only these built-in addresses
+	OnStatus  func(Status)     // may be nil
+	Now       func() time.Time // tests
 
 	mu       sync.Mutex
 	inst     *core.Instance
-	cur      Endpoint
+	cur      target
 	lat      time.Duration
+	usage    *Usage
 	upBase   int64
 	downBase int64
 	cancel   context.CancelFunc
@@ -70,8 +123,8 @@ func freePort() int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-func startInstance(ep Endpoint, key string, mode Mode, port int) (*core.Instance, error) {
-	js, err := buildConfig(ep, key, mode, port)
+func startInstance(out map[string]any, mode Mode, port int) (*core.Instance, error) {
+	js, err := buildConfig(out, mode, port)
 	if err != nil {
 		return nil, err
 	}
@@ -90,12 +143,16 @@ func startInstance(ep Endpoint, key string, mode Mode, port int) (*core.Instance
 	return inst, nil
 }
 
-// fetch times one HTTPS request through the local SOCKS port.
-func fetch(port int, timeout time.Duration) (time.Duration, error) {
+func socksClient(port int, timeout time.Duration) (*http.Client, func()) {
 	proxy, _ := url.Parse("socks5h://127.0.0.1:" + strconv.Itoa(port))
 	tr := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}
-	defer tr.CloseIdleConnections()
-	c := &http.Client{Transport: tr, Timeout: timeout}
+	return &http.Client{Transport: tr, Timeout: timeout}, tr.CloseIdleConnections
+}
+
+// fetch times one HTTPS request through the local SOCKS port.
+func fetch(port int, timeout time.Duration) (time.Duration, error) {
+	c, done := socksClient(port, timeout)
+	defer done()
 	t0 := time.Now()
 	resp, err := c.Get(probeURL)
 	if err != nil {
@@ -108,59 +165,138 @@ func fetch(port int, timeout time.Duration) (time.Duration, error) {
 	return time.Since(t0), nil
 }
 
-// ProbeResult is one endpoint's test.
-type ProbeResult struct {
-	Endpoint  Endpoint
-	Latency   time.Duration
-	Reachable bool // TCP connect worked
-	Err       error
+// signup asks the server's sign-up service (through the SOCKS port) to let key in.
+func signup(port int, key string, timeout time.Duration) (*Usage, time.Duration, error) {
+	c, done := socksClient(port, timeout)
+	defer done()
+	body, _ := json.Marshal(map[string]string{"key": key})
+	t0 := time.Now()
+	resp, err := c.Post(signupBase+"/v1/signup", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	return readUsage(resp, time.Since(t0))
 }
 
-// Probe tests every candidate at once (each through its own short-lived instance in SOCKS
-// mode) and returns them fastest first; failures last.
-func Probe(key string, eps []Endpoint) []ProbeResult {
-	res := make([]ProbeResult, len(eps))
+// fetchUsage asks how much of the month's traffic the key used (through the SOCKS port).
+func fetchUsage(port int, key string) (*Usage, error) {
+	c, done := socksClient(port, 15*time.Second)
+	defer done()
+	resp, err := c.Get(signupBase + "/v1/usage?key=" + url.QueryEscape(key))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	u, _, err := readUsage(resp, 0)
+	return u, err
+}
+
+func readUsage(resp *http.Response, d time.Duration) (*Usage, time.Duration, error) {
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	var u Usage
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(b, &u) != nil {
+		return nil, 0, fmt.Errorf("sign-up service: HTTP %d", resp.StatusCode)
+	}
+	return &u, d, nil
+}
+
+func usageErr(u *Usage) error {
+	if u == nil || u.OK {
+		return nil
+	}
+	switch u.Reason {
+	case "used_up":
+		return ErrFreeUsedUp
+	case "pool":
+		return ErrFreePool
+	}
+	return ErrKey
+}
+
+// ProbeResult is one target's test.
+type ProbeResult struct {
+	Name      string
+	Addr      string
+	Latency   time.Duration
+	Reachable bool // the server answered
+	Usage     *Usage
+	Err       error
+	t         target
+}
+
+func probeOne(t target) ProbeResult {
+	r := ProbeResult{Name: t.name, Addr: t.addr, t: t}
+	if t.addr != "" {
+		c, err := net.DialTimeout("tcp", t.addr, 6*time.Second)
+		if err != nil {
+			r.Err = err
+			return r
+		}
+		c.Close()
+		r.Reachable = true
+	}
+	out := t.out
+	if t.probeOut != nil {
+		out = t.probeOut
+	}
+	port := freePort()
+	inst, err := startInstance(out, ModeSocks, port)
+	if err != nil {
+		r.Err = err
+		return r
+	}
+	defer inst.Close()
+	if t.signupKey != "" {
+		u, d, err := signup(port, t.signupKey, 12*time.Second)
+		if err == nil {
+			r.Reachable, r.Usage, r.Latency, r.Err = true, u, d, usageErr(u)
+		} else {
+			r.Err = err
+		}
+		return r
+	}
+	// The first request also sets up the connection; take the better of two.
+	best := time.Duration(0)
+	for try := 0; try < 2; try++ {
+		d, err := fetch(port, 10*time.Second)
+		if err != nil {
+			if best == 0 {
+				r.Err = err
+				break
+			}
+			continue
+		}
+		if best == 0 || d < best {
+			best = d
+		}
+	}
+	if best > 0 {
+		r.Latency, r.Err, r.Reachable = best, nil, true
+	}
+	return r
+}
+
+// probeAll tests every target (at most 12 at a time), in the given order.
+func probeAll(ts []target) []ProbeResult {
+	res := make([]ProbeResult, len(ts))
+	sem := make(chan struct{}, 12)
 	var wg sync.WaitGroup
-	for i, ep := range eps {
+	for i, t := range ts {
 		wg.Add(1)
-		go func(i int, ep Endpoint) {
+		go func(i int, t target) {
 			defer wg.Done()
-			r := ProbeResult{Endpoint: ep}
-			if c, err := net.DialTimeout("tcp", ep.HostPort(), 6*time.Second); err == nil {
-				c.Close()
-				r.Reachable = true
-			} else {
-				r.Err = err
-				res[i] = r
-				return
-			}
-			port := freePort()
-			inst, err := startInstance(ep, key, ModeSocks, port)
-			if err != nil {
-				r.Err = err
-				res[i] = r
-				return
-			}
-			defer inst.Close()
-			// The first request also sets up REALITY; take the better of two.
-			best := time.Duration(0)
-			for try := 0; try < 2; try++ {
-				d, err := fetch(port, 10*time.Second)
-				if err != nil {
-					r.Err = err
-					continue
-				}
-				if best == 0 || d < best {
-					best = d
-				}
-			}
-			if best > 0 {
-				r.Latency, r.Err = best, nil
-			}
-			res[i] = r
-		}(i, ep)
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			res[i] = probeOne(t)
+		}(i, t)
 	}
 	wg.Wait()
+	return res
+}
+
+// sortResults puts the fastest working first, failures last.
+func sortResults(res []ProbeResult) {
 	sort.SliceStable(res, func(a, b int) bool {
 		ra, rb := res[a], res[b]
 		if (ra.Err == nil) != (rb.Err == nil) {
@@ -168,13 +304,76 @@ func Probe(key string, eps []Endpoint) []ProbeResult {
 		}
 		return ra.Latency < rb.Latency
 	})
+}
+
+// Probe tests the built-in server addresses with key (free: sign it up), fastest first.
+func Probe(key string, free bool, eps []Endpoint) []ProbeResult {
+	res := probeAll(builtinTargets(key, free, eps))
+	sortResults(res)
 	return res
 }
 
-// pick returns the best working endpoint, or why there is none.
+// NodeResult is one node's speed test.
+type NodeResult struct {
+	Latency time.Duration
+	Err     error
+}
+
+// TestNodes measures each node with one HTTPS request through it; results in node order.
+func TestNodes(nodes []Node) []NodeResult {
+	ts := make([]target, len(nodes))
+	for i, n := range nodes {
+		ts[i] = nodeTarget(n)
+	}
+	res := probeAll(ts)
+	out := make([]NodeResult, len(res))
+	for i, r := range res {
+		out[i] = NodeResult{Latency: r.Latency, Err: r.Err}
+		if r.Err != nil {
+			out[i].Err = shortErr(r.Err)
+		}
+	}
+	return out
+}
+
+func builtinTargets(key string, free bool, eps []Endpoint) []target {
+	ts := make([]target, 0, len(eps))
+	for _, ep := range eps {
+		t := target{name: ep.Server.Name, addr: ep.HostPort(), out: proxyOutbound(ep, key), builtin: true}
+		if free {
+			t.probeOut, t.signupKey = proxyOutbound(ep, SignupKey), key
+		}
+		ts = append(ts, t)
+	}
+	return ts
+}
+
+func nodeTarget(n Node) target {
+	t := target{name: n.Name, host: n.Host, out: n.out}
+	if !n.UDP() {
+		t.addr = n.HostPort()
+	}
+	return t
+}
+
+// pick returns the best working target, or why there is none.
 func pick(results []ProbeResult) (ProbeResult, error) {
+	sortResults(results)
 	if len(results) > 0 && results[0].Err == nil {
 		return results[0], nil
+	}
+	if len(results) == 0 {
+		return ProbeResult{}, ErrUnreachable
+	}
+	if !results[0].t.builtin {
+		return ProbeResult{}, &NodeError{shortErr(results[0].Err)}
+	}
+	for _, want := range []error{ErrFreeUsedUp, ErrFreePool, ErrKey} {
+		for _, r := range results {
+			if errors.Is(r.Err, want) {
+				return r, want
+			}
+		}
 	}
 	for _, r := range results {
 		if r.Reachable {
@@ -184,15 +383,45 @@ func pick(results []ProbeResult) (ProbeResult, error) {
 	return ProbeResult{}, ErrUnreachable
 }
 
-func (e *Engine) candidates() []Endpoint {
-	if len(e.Override) > 0 {
-		return e.Override
+// shortErr turns Go's long error chains ("dial tcp ...: connect: ...") into a few words.
+func shortErr(err error) error {
+	if err == nil {
+		return errors.New("不通")
 	}
-	now := time.Now()
-	if e.Now != nil {
-		now = e.Now()
+	s := err.Error()
+	switch {
+	case strings.Contains(s, "timeout") || strings.Contains(s, "deadline"):
+		return errors.New("超时")
+	case strings.Contains(s, "refused"):
+		return errors.New("被拒绝")
+	case strings.Contains(s, "no such host"):
+		return errors.New("域名解析不到")
+	case strings.Contains(s, "EOF") || strings.Contains(s, "reset"):
+		return errors.New("连接被断开（节点可能失效）")
 	}
-	return Candidates(now)
+	if i := strings.LastIndex(s, ": "); i >= 0 && i+2 < len(s) {
+		s = s[i+2:]
+	}
+	return errors.New(s)
+}
+
+func (e *Engine) targets() []target {
+	if len(e.Nodes) > 0 {
+		ts := make([]target, len(e.Nodes))
+		for i, n := range e.Nodes {
+			ts[i] = nodeTarget(n)
+		}
+		return ts
+	}
+	eps := e.Override
+	if len(eps) == 0 {
+		now := time.Now()
+		if e.Now != nil {
+			now = e.Now()
+		}
+		eps = Candidates(now)
+	}
+	return builtinTargets(e.Key, e.Free, eps)
 }
 
 // Start connects (blocking until the first connection works or fails) and then keeps the
@@ -212,7 +441,10 @@ func (e *Engine) Start() error {
 
 	e.report(Status{State: "connecting"})
 	if err := e.connect(); err != nil {
-		e.report(Status{State: "error", Err: err})
+		e.mu.Lock()
+		u := e.usage
+		e.mu.Unlock()
+		e.report(Status{State: "error", Err: err, Usage: u})
 		cancel()
 		e.mu.Lock()
 		close(e.done)
@@ -224,28 +456,88 @@ func (e *Engine) Start() error {
 	return nil
 }
 
+// Fatal reports whether trying again cannot help: the key is refused or the free traffic
+// is used up.
+func Fatal(err error) bool {
+	return errors.Is(err, ErrKey) || errors.Is(err, ErrFreeUsedUp) || errors.Is(err, ErrFreePool)
+}
+
 func (e *Engine) connect() error {
-	best, err := pick(Probe(e.Key, e.candidates()))
+	best, err := pick(probeAll(e.targets()))
+	if best.Usage != nil {
+		e.mu.Lock()
+		e.usage = best.Usage
+		e.mu.Unlock()
+	}
 	if err != nil {
 		return err
 	}
-	inst, err := startInstance(best.Endpoint, e.Key, e.Mode, e.SocksPort)
+	out := best.t.out
+	if best.t.host != "" && net.ParseIP(best.t.host) == nil {
+		// Look the node's name up now, outside the tunnel: once the tunnel is up, the
+		// system's DNS would go through the node itself.
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ips, lerr := net.DefaultResolver.LookupIP(ctx, "ip", best.t.host)
+		cancel()
+		if lerr == nil && len(ips) > 0 {
+			out = pinAddress(out, pickIP(ips).String(), best.t.host)
+		}
+	}
+	inst, err := startInstance(out, e.Mode, e.SocksPort)
 	if err != nil {
 		return err
 	}
 	e.mu.Lock()
 	old := e.inst
-	e.inst, e.cur, e.lat = inst, best.Endpoint, best.Latency
+	e.inst, e.cur, e.lat = inst, best.t, best.Latency
+	u := e.usage
 	e.mu.Unlock()
 	if old != nil {
 		old.Close()
 	}
-	e.report(Status{State: "connected", Server: best.Endpoint.Server.Name, Latency: best.Latency})
+	e.report(Status{State: "connected", Server: best.t.name, Latency: best.Latency, Usage: u})
 	return nil
 }
 
+func pickIP(ips []net.IP) net.IP {
+	for _, ip := range ips {
+		if ip.To4() != nil {
+			return ip
+		}
+	}
+	return ips[0]
+}
+
+// pinAddress returns a copy of the outbound that dials ip instead of the host name, with
+// the name kept where the server sees it (TLS name, HTTP Host).
+func pinAddress(out map[string]any, ip, host string) map[string]any {
+	js, _ := json.Marshal(out)
+	var c map[string]any
+	_ = json.Unmarshal(js, &c)
+	if s, ok := c["settings"].(map[string]any); ok && s["address"] == host {
+		s["address"] = ip
+	}
+	ss, _ := c["streamSettings"].(map[string]any)
+	if ss == nil {
+		return c
+	}
+	for _, k := range []string{"wsSettings", "httpupgradeSettings", "xhttpSettings"} {
+		if t, ok := ss[k].(map[string]any); ok {
+			if h, _ := t["host"].(string); h == "" {
+				t["host"] = host
+			}
+		}
+	}
+	if t, ok := ss["tlsSettings"].(map[string]any); ok {
+		if n, _ := t["serverName"].(string); n == "" {
+			t["serverName"] = host
+		}
+	}
+	return c
+}
+
 // watch checks the connection every 30 s; after three failures in a row it picks a server
-// again. Traffic counters are reported every 2 s.
+// again. Traffic counters are reported every 2 s, the month's usage every 5 minutes.
 func (e *Engine) watch(ctx context.Context) {
 	defer close(e.done)
 	tick := time.NewTicker(2 * time.Second)
@@ -268,6 +560,13 @@ func (e *Engine) watch(ctx context.Context) {
 				fails++
 			}
 		}
+		if n%150 == 3 && len(e.Nodes) == 0 {
+			if u, err := fetchUsage(e.SocksPort, e.Key); err == nil {
+				e.mu.Lock()
+				e.usage = u
+				e.mu.Unlock()
+			}
+		}
 		if fails >= 3 {
 			e.report(Status{State: "reconnecting"})
 			e.mu.Lock()
@@ -278,12 +577,19 @@ func (e *Engine) watch(ctx context.Context) {
 			}
 			e.mu.Unlock()
 			for ctx.Err() == nil {
-				if err := e.connect(); err == nil {
+				err := e.connect()
+				if err == nil {
 					fails = 0
 					break
-				} else {
-					e.report(Status{State: "reconnecting", Err: err})
 				}
+				if Fatal(err) {
+					e.mu.Lock()
+					u := e.usage
+					e.mu.Unlock()
+					e.report(Status{State: "error", Err: err, Usage: u})
+					return
+				}
+				e.report(Status{State: "reconnecting", Err: err})
 				select {
 				case <-ctx.Done():
 				case <-time.After(10 * time.Second):
@@ -293,9 +599,9 @@ func (e *Engine) watch(ctx context.Context) {
 		}
 		e.mu.Lock()
 		up, down := e.counters()
-		name, lat := e.cur.Server.Name, e.lat
+		name, lat, u := e.cur.name, e.lat, e.usage
 		e.mu.Unlock()
-		e.report(Status{State: "connected", Server: name, Latency: lat, Up: up, Down: down})
+		e.report(Status{State: "connected", Server: name, Latency: lat, Up: up, Down: down, Usage: u})
 	}
 }
 
@@ -314,6 +620,19 @@ func (e *Engine) counters() (int64, int64) {
 		}
 	}
 	return up, down
+}
+
+// Done is closed when the engine has stopped, by Stop or on its own (a fatal error while
+// reconnecting).
+func (e *Engine) Done() <-chan struct{} {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.done == nil {
+		c := make(chan struct{})
+		close(c)
+		return c
+	}
+	return e.done
 }
 
 // Stop disconnects.
@@ -335,6 +654,17 @@ func (e *Engine) Stop() {
 	e.done, e.cancel = nil, nil
 	e.mu.Unlock()
 	e.report(Status{State: "stopped"})
+}
+
+// ViaSocks is the engine's local SOCKS5 port while it runs (0 otherwise), for fetching
+// subscriptions through the VPN.
+func (e *Engine) ViaSocks() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.inst == nil {
+		return 0
+	}
+	return e.SocksPort
 }
 
 // SetTunFD hands Xray the Android TUN descriptor (Xray reads it from the environment and

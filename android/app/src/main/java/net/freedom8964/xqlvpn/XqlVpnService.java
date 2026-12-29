@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 public class XqlVpnService extends VpnService {
     static final String ACTION_CONNECT = "net.freedom8964.xqlvpn.CONNECT";
     static final String ACTION_DISCONNECT = "net.freedom8964.xqlvpn.DISCONNECT";
+    static final String ACTION_RECONNECT = "net.freedom8964.xqlvpn.RECONNECT";
     private static final String TAG = "XqlVpn";
     private static final String CHANNEL = "vpn";
     private static final int NOTIFY_ID = 1;
@@ -49,11 +50,23 @@ public class XqlVpnService extends VpnService {
         c.startService(new Intent(c, XqlVpnService.class).setAction(ACTION_DISCONNECT));
     }
 
+    /** The line was changed while connected: connect again with the new one. */
+    static void reconnect(Context c) {
+        if (VpnState.phase == VpnState.Phase.OFF) return;
+        c.startService(new Intent(c, XqlVpnService.class).setAction(ACTION_RECONNECT));
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
         if (ACTION_DISCONNECT.equals(action)) {
             shutdown(null);
+            return START_NOT_STICKY;
+        }
+        if (ACTION_RECONNECT.equals(action)) {
+            if (engine == null) return START_NOT_STICKY;
+            stopEngine();
+            start();
             return START_NOT_STICKY;
         }
         // CONNECT, or the system's always-on VPN (action android.net.VpnService).
@@ -63,31 +76,19 @@ public class XqlVpnService extends VpnService {
     }
 
     private void start() {
-        String key = Prefs.key(this);
-        if (key.isEmpty()) {
-            shutdown("还没有填写密钥");
-            return;
-        }
         stopping = false;
         VpnState.error = null;
         VpnState.phase = VpnState.Phase.CONNECTING;
         VpnState.server = "";
         VpnState.up = VpnState.down = 0;
+        java.util.List<Lines.Node> nodes = Lines.get(this).chosen();
+        VpnState.line = Lines.get(this).label();
+        VpnState.builtin = nodes == null;
+        if (nodes != null) VpnState.quota = VpnState.used = -1;
         VpnState.changed();
         try {
-            Builder b = new Builder()
-                    .setSession(getString(R.string.app_name))
-                    .setMtu(1500)
-                    .addAddress("172.19.0.1", 30)
-                    .addAddress("fdfe:dcba:9876::1", 126)
-                    .addRoute("0.0.0.0", 0)
-                    .addRoute("::", 0)
-                    .addDnsServer("1.1.1.1")
-                    .addDnsServer("8.8.8.8")
-                    .setConfigureIntent(openApp());
-            b.addDisallowedApplication(getPackageName());
-            if (Build.VERSION.SDK_INT >= 29) b.setMetered(false);
-            tun = b.establish();
+            // Changing the line keeps the interface: closing it would end the VPN.
+            if (tun == null) establish();
             if (tun == null) {
                 shutdown("没有得到 VPN 权限");
                 return;
@@ -98,13 +99,19 @@ public class XqlVpnService extends VpnService {
             // Debug builds only: a test address (the emulator has no IPv6), set with
             // adb shell am start -n net.freedom8964.xqlvpn/.MainActivity --es test_endpoint host:port --ei test_server N
             String test = Prefs.testEndpoint(this);
-            if (!test.isEmpty() && (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            if (nodes == null && !test.isEmpty() && (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
                 pb.command().add("-endpoint");
                 pb.command().add(test);
                 pb.command().add("-server");
                 pb.command().add(String.valueOf(Prefs.testServer(this)));
             }
-            pb.environment().put("XQL_KEY", key);
+            if (nodes != null) {
+                org.json.JSONArray links = new org.json.JSONArray();
+                for (Lines.Node n : nodes) links.put(n.link);
+                pb.environment().put("XQL_NODES", links.toString());
+            } else {
+                Prefs.engineEnv(this, pb.environment());
+            }
             pb.environment().put("XQL_SOCK", sock);
             pb.redirectErrorStream(true);
             engine = pb.start();
@@ -117,6 +124,22 @@ public class XqlVpnService extends VpnService {
         }
     }
 
+    private void establish() throws Exception {
+        Builder b = new Builder()
+                .setSession(getString(R.string.app_name))
+                .setMtu(1500)
+                .addAddress("172.19.0.1", 30)
+                .addAddress("fdfe:dcba:9876::1", 126)
+                .addRoute("0.0.0.0", 0)
+                .addRoute("::", 0)
+                .addDnsServer("1.1.1.1")
+                .addDnsServer("8.8.8.8")
+                .setConfigureIntent(openApp());
+        b.addDisallowedApplication(getPackageName());
+        if (Build.VERSION.SDK_INT >= 29) b.setMetered(false);
+        tun = b.establish();
+    }
+
     /** Reads the engine's lines until it exits. */
     private void read(Process p, String sock) {
         String failure = null;
@@ -127,11 +150,17 @@ public class XqlVpnService extends VpnService {
                     sendTun(sock);
                 } else if (line.startsWith("STATUS ")) {
                     status(line.split(" "));
+                } else if (line.startsWith("USAGE ")) {
+                    String[] f = line.split(" ");
+                    try {
+                        VpnState.used = Long.parseLong(f[1]);
+                        VpnState.quota = Long.parseLong(f[2]);
+                        VpnState.changed();
+                    } catch (Exception ignored) {
+                    }
                 } else if (line.startsWith("ERROR ")) {
                     String[] f = line.split(" ", 3);
-                    failure = "key".equals(f[1]) ? "密钥无效、已停用或本月流量已用完"
-                            : "unreachable".equals(f[1]) ? "连不上服务器（当前网络可能没有 IPv6，或被封锁）"
-                            : "出错了：" + (f.length > 2 ? f[2] : "");
+                    failure = errorText(f[1], f.length > 2 ? f[2] : "");
                 } else {
                     Log.i(TAG, line);
                 }
@@ -139,7 +168,33 @@ public class XqlVpnService extends VpnService {
         } catch (IOException e) {
             Log.w(TAG, "engine output", e);
         }
-        if (!stopping) shutdown(failure != null ? failure : "连接已断开");
+        if (!stopping && p == engine) shutdown(failure != null ? failure : "连接已断开");
+    }
+
+    static String errorText(String kind, String detail) {
+        switch (kind) {
+            case "used_up": return "本月 10GB 免费流量已用完，下月 1 日自动恢复。也可以在「更换线路」里添加自己的节点继续用";
+            case "pool": return "本月服务器的免费总流量已经发完，下月 1 日自动恢复。也可以在「更换线路」里添加自己的节点继续用";
+            case "key": return "邀请密钥无效、已停用或本月流量已用完";
+            case "unreachable": return "连不上服务器（当前网络可能没有 IPv6，或被封锁）。可以在「更换线路」里添加自己的节点";
+            case "node": return detail + "。可以换一个节点，或先点「测速」";
+        }
+        return "出错了：" + detail;
+    }
+
+    /** Stops the engine process only (the line is being changed). */
+    private synchronized void stopEngine() {
+        stopping = true;
+        Process p = engine;
+        engine = null;
+        if (p != null) {
+            try {
+                p.getOutputStream().close();
+                if (!p.waitFor(3, TimeUnit.SECONDS)) p.destroy();
+            } catch (Exception e) {
+                p.destroy();
+            }
+        }
     }
 
     private void sendTun(String sock) {

@@ -7,7 +7,11 @@ Creates /etc/xqlvpn/reality.json (REALITY key pair and short id, 0600) on first 
 prints the public values the app needs. Adds:
   - inbound "xqlvpn": VLESS + REALITY (vision) on LISTEN_ADDR:PORT, camouflage as the
     server's existing REALITY inbound (same dest / serverNames)
-  - stats + api (127.0.0.1:10085, StatsService only) + per-user traffic counters
+  - stats + api (127.0.0.1:10085: StatsService, HandlerService for adding users live)
+    + per-user traffic counters
+  - the sign-up route: VPN users may reach the made-up host signup.xqlvpn, which goes to
+    the sign-up service on 127.0.0.1:10086 (`xqlvpn serve`); the public "signup" client
+    may reach nothing else
   - the inbound to the existing anti-abuse rules (BitTorrent, mail ports); adds them if missing
 The config is written only if `xray run -test` accepts it; a backup is kept next to it.
 """
@@ -22,6 +26,8 @@ import time
 
 TAG = "xqlvpn"
 ETC = "/etc/xqlvpn"
+SIGNUP_KEY = "6f1c2a9e-4b7d-4e35-9a10-2d8c5e7f3b41"  # same as in xqlvpn and the app
+SIGNUP_OUT = "xqlvpn-signup"
 
 
 def x25519():
@@ -76,7 +82,7 @@ def main(cfg_path, listen, port):
     cfg["stats"] = cfg.get("stats", {})
     api = cfg.setdefault("api", {"tag": "api"})
     api["listen"] = "127.0.0.1:10085"
-    api["services"] = sorted(set(api.get("services", [])) | {"StatsService"})
+    api["services"] = sorted(set(api.get("services", [])) | {"StatsService", "HandlerService"})
     pol = cfg.setdefault("policy", {})
     lvl = pol.setdefault("levels", {}).setdefault("0", {})
     lvl["statsUserUplink"] = lvl["statsUserDownlink"] = True
@@ -94,6 +100,25 @@ def main(cfg_path, listen, port):
             if TAG not in r["inboundTag"]:
                 r["inboundTag"].append(TAG)
             have_mail = True
+    # Sign-up rules go first, before anything that could send the made-up host elsewhere.
+    rules[:] = [r for r in rules if r.get("outboundTag") != SIGNUP_OUT and r.get("ruleTag") != "xqlvpn-signup-only"]
+    rules[0:0] = [
+        {"inboundTag": [TAG], "domain": ["full:signup.xqlvpn"], "outboundTag": SIGNUP_OUT},
+        {"inboundTag": [TAG], "user": ["signup"], "outboundTag": "block", "ruleTag": "xqlvpn-signup-only"},
+    ]
+    outs = cfg.setdefault("outbounds", [])
+    outs[:] = [o for o in outs if o.get("tag") != SIGNUP_OUT]
+    outs.append({"tag": SIGNUP_OUT, "protocol": "freedom", "settings": {
+        "redirect": "127.0.0.1:10086",
+        # Freedom refuses local addresses by default; this one is the point.
+        "firewall": [{"action": "allow", "ip": ["127.0.0.1"], "port": "10086"}]}})
+    if not any(o.get("tag") == "block" for o in outs):
+        outs.append({"tag": "block", "protocol": "freedom",
+                     "settings": {"firewall": [{"action": "block", "delay": 0, "logLevel": "none"}]}})
+    clients = inbound["settings"]["clients"]
+    if not any(c.get("email") == "signup" for c in clients):
+        clients.insert(0, {"id": SIGNUP_KEY, "email": "signup", "flow": "xtls-rprx-vision"})
+    clients[:] = [c for c in clients if c.get("email") != "u-none"]
     if not have_bt:
         rules.append({"inboundTag": [TAG], "protocol": ["bittorrent"], "outboundTag": "block"})
     if not have_mail:
@@ -103,13 +128,6 @@ def main(cfg_path, listen, port):
     with open(tmp, "w") as f:
         json.dump(cfg, f, indent=2, ensure_ascii=False)
         f.write("\n")
-    if not inbound["settings"]["clients"]:
-        # xray -test needs a client; `xqlvpn sync` replaces it.
-        import uuid
-        c2 = json.load(open(tmp))
-        next(i for i in c2["inbounds"] if i["tag"] == TAG)["settings"]["clients"] = [
-            {"id": str(uuid.uuid4()), "email": "u-none", "flow": "xtls-rprx-vision"}]
-        json.dump(c2, open(tmp, "w"), indent=2, ensure_ascii=False)
     t = subprocess.run(["xray", "run", "-test", "-c", tmp], capture_output=True, text=True)
     if t.returncode != 0:
         os.unlink(tmp)

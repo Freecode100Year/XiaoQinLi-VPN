@@ -1,0 +1,7 @@
+[Unit]
+Description=肖勤立VPN traffic counter, every 10 minutes
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=10min
+[Install]
+WantedBy=timers.target

@@ -1,22 +1,38 @@
 #!/usr/bin/python3
 """肖勤立VPN server tool: who may connect, and how much traffic each person used.
 
-Users live in /etc/xqlvpn/users.json. Each has a key (a UUID, which the app asks for),
-a monthly quota in GB, and this month's usage. The Xray inbound tagged "xqlvpn" gets one
-client per enabled user; Xray's stats API counts each user's traffic.
+Users live in /etc/xqlvpn/users.json. Each has a key (a UUID), a monthly quota in GB, and
+this month's usage. The Xray inbound tagged "xqlvpn" gets one client per active user;
+Xray's stats API counts each user's traffic. Users are added to and removed from the
+running Xray through its API, so nobody's connection drops; the config file is updated too,
+for the next start.
 
-  xqlvpn add NAME [--quota GB]   new user; prints the key to hand over
+Two kinds of users:
+  invited  added here with `xqlvpn add`; the key is handed out by hand
+  free     created by the app itself (`xqlvpn serve`): anyone may sign up, free_quota_gb a
+           month each. All free users together stop when the server's own monthly traffic
+           (network interface, in + out) reaches pool_limit_gb - reserve_gb (settings.json);
+           they start again next month. Invited users are not affected by the pool.
+
+  xqlvpn add NAME [--quota GB]   new invited user; prints the key to hand over
   xqlvpn del NAME                remove a user
   xqlvpn disable NAME | enable NAME
   xqlvpn quota NAME GB           change the monthly quota (0 = unlimited)
-  xqlvpn list                    users, usage this month, state
+  xqlvpn list [--free]           users, usage this month, state (--free: free users too)
   xqlvpn key NAME                print the user's key again
+  xqlvpn pool                    the server's traffic this month and the free pool
+  xqlvpn set KEY VALUE           settings: pool_limit_gb, reserve_gb, iface, free_quota_gb
   xqlvpn collect                 add Xray's counters to the usage, enforce quotas (timer)
-  xqlvpn sync                    write the clients into Xray's config, restart Xray if changed
-  xqlvpn export                  users as one base64 line (for the other server)
-  xqlvpn import B64              take users from export; usage here is kept
+  xqlvpn sync                    bring Xray's users in line with users.json
+  xqlvpn serve                   the sign-up service on 127.0.0.1:10086 (systemd)
+  xqlvpn export                  invited users as one base64 line (for the other server)
+  xqlvpn import B64              take invited users from export; usage here is kept
 
 Usage is counted per server: a user may use the quota on each server.
+
+The app reaches the sign-up service through the VPN itself: the inbound has a client
+"signup" whose key is public (it is in the app) and which may only reach the made-up host
+signup.xqlvpn, which Xray sends to 127.0.0.1:10086.
 """
 
 import base64
@@ -27,37 +43,68 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import uuid
 
 ETC = os.environ.get("XQLVPN_ETC", "/etc/xqlvpn")
 USERS = os.path.join(ETC, "users.json")
+SETTINGS = os.path.join(ETC, "settings.json")
 XRAY_CONFIG = os.environ.get("XQLVPN_XRAY_CONFIG", "/usr/local/etc/xray/config.json")
 XRAY = os.environ.get("XQLVPN_XRAY", "xray")
 API = os.environ.get("XQLVPN_API", "127.0.0.1:10085")
+PROC_NET_DEV = os.environ.get("XQLVPN_PROC_NET_DEV", "/proc/net/dev")
+BOOT_ID = os.environ.get("XQLVPN_BOOT_ID", "/proc/sys/kernel/random/boot_id")
+SERVE = ("127.0.0.1", int(os.environ.get("XQLVPN_SERVE_PORT", "10086")))
 TAG = "xqlvpn"
+FLOW = "xtls-rprx-vision"
 DEFAULT_QUOTA_GB = 10
+# The sign-up key every copy of the app knows. It can only reach the sign-up service.
+SIGNUP_KEY = "6f1c2a9e-4b7d-4e35-9a10-2d8c5e7f3b41"
+SIGNUP_EMAIL = "signup"
 GB = 1024 ** 3
+DEFAULT_SETTINGS = {"pool_limit_gb": 20000, "reserve_gb": 0, "iface": "", "free_quota_gb": DEFAULT_QUOTA_GB}
+# Free users that never used anything are removed after UNUSED_DAYS; free users idle for
+# IDLE_DAYS, too. The app signs up again by itself, so nobody notices.
+UNUSED_DAYS, IDLE_DAYS = 3, 60
+KEY_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 def month():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
 
 
+def today():
+    return datetime.datetime.now(datetime.timezone.utc).date()
+
+
 def load():
     try:
         with open(USERS, encoding="utf-8") as f:
-            return json.load(f)
+            db = json.load(f)
     except FileNotFoundError:
-        return {"users": {}}
+        db = {}
+    db.setdefault("users", {})
+    db.setdefault("pool", {})
+    return db
 
 
 def save(db):
     os.makedirs(ETC, mode=0o700, exist_ok=True)
     tmp = USERS + ".tmp"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump(db, f, ensure_ascii=False, indent=2)
+        json.dump(db, f, ensure_ascii=False, indent=1)
         f.write("\n")
     os.replace(tmp, USERS)
+
+
+def settings():
+    s = dict(DEFAULT_SETTINGS)
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            s.update(json.load(f))
+    except FileNotFoundError:
+        pass
+    return s
 
 
 def lock():
@@ -67,6 +114,11 @@ def lock():
     return fd
 
 
+def unlock(fd):
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+
+
 def user(db, name):
     u = db["users"].get(name)
     if not u:
@@ -74,15 +126,31 @@ def user(db, name):
     return u
 
 
+def quota_gb(u, s=None):
+    if u.get("free"):
+        return u.get("quota_gb", (s or settings())["free_quota_gb"])
+    return u.get("quota_gb", DEFAULT_QUOTA_GB)
+
+
 def rollover(u):
     if u.get("month") != month():
         u["month"], u["used"] = month(), 0
-        if u.get("over_quota"):
-            u["over_quota"] = False
+        u["over_quota"] = False
 
 
-def active(u):
-    return u.get("enabled", True) and not u.get("over_quota")
+def pool_closed(db, s=None):
+    p = db["pool"]
+    if p.get("month") != month():
+        return False
+    s = s or settings()
+    limit = max(0, s["pool_limit_gb"] - s["reserve_gb"])
+    return bool(s["pool_limit_gb"]) and p.get("bytes", 0) >= limit * GB
+
+
+def active(u, closed):
+    if not u.get("enabled", True) or u.get("over_quota"):
+        return False
+    return not (u.get("free") and closed)
 
 
 def email(u):
@@ -90,48 +158,140 @@ def email(u):
     return "u-" + u["id"][:8]
 
 
+def free_name(key):
+    return "free-" + key.replace("-", "")[:12]
+
+
+def find_key(db, key):
+    for name, u in db["users"].items():
+        if u.get("id") == key:
+            return name, u
+    return None, None
+
+
 # ------------------------------------------------------------------ xray config --
-def sync(db, restart=True):
+def wanted_clients(db):
+    closed = pool_closed(db)
+    clients = [{"id": SIGNUP_KEY, "email": SIGNUP_EMAIL, "flow": FLOW}]
+    clients += [{"id": u["id"], "email": email(u), "flow": FLOW}
+                for _, u in sorted(db["users"].items()) if active(u, closed)]
+    return clients
+
+
+def write_config(clients, test=True):
+    """Writes the clients into Xray's config file (no restart). Returns whether it changed."""
     with open(XRAY_CONFIG, encoding="utf-8") as f:
         cfg = json.load(f)
     inbound = next((i for i in cfg.get("inbounds", []) if i.get("tag") == TAG), None)
     if inbound is None:
         sys.exit(f"Xray 配置里没有 tag 为 {TAG} 的入站")
-    flow = "xtls-rprx-vision"
-    clients = [{"id": u["id"], "email": email(u), "flow": flow}
-               for _, u in sorted(db["users"].items()) if active(u)]
-    if not clients:
-        # Xray needs at least one client; this key is never handed out.
-        clients = [{"id": str(uuid.uuid5(uuid.NAMESPACE_URL, "xqlvpn-placeholder|" + XRAY_CONFIG)),
-                    "email": "u-none", "flow": flow}]
-    settings = inbound.setdefault("settings", {})
-    if settings.get("clients") == clients:
+    st_ = inbound.setdefault("settings", {})
+    if st_.get("clients") == clients:
         return False
-    settings["clients"] = clients
+    st_["clients"] = clients
     tmp = XRAY_CONFIG + ".xqlvpn.tmp.json"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
         f.write("\n")
-    test = subprocess.run([XRAY, "run", "-test", "-c", tmp], capture_output=True, text=True)
-    if test.returncode != 0:
-        os.unlink(tmp)
-        sys.exit("新配置没通过 xray -test，未修改：\n" + test.stdout[-2000:] + test.stderr[-2000:])
-    os.chmod(tmp, os.stat(XRAY_CONFIG).st_mode & 0o777)
+    if test:
+        t = subprocess.run([XRAY, "run", "-test", "-c", tmp], capture_output=True, text=True)
+        if t.returncode != 0:
+            os.unlink(tmp)
+            sys.exit("新配置没通过 xray -test，未修改：\n" + t.stdout[-2000:] + t.stderr[-2000:])
     st = os.stat(XRAY_CONFIG)
-    os.chown(tmp, st.st_uid, st.st_gid)
+    os.chmod(tmp, st.st_mode & 0o777)
+    try:
+        os.chown(tmp, st.st_uid, st.st_gid)
+    except PermissionError:
+        pass
     os.replace(tmp, XRAY_CONFIG)
-    if restart:
-        collect(db, enforce=False)  # the restart resets Xray's counters: keep them first
-        subprocess.run(["systemctl", "restart", "xray"], check=True)
-        if not os.environ.get("XQLVPN_NO_WAIT"):
-            wait_listening(inbound)
     return True
 
 
-def wait_listening(inbound, seconds=15):
+def api(cmd, *args, timeout=20):
+    # Flags must come before file arguments.
+    return subprocess.run([XRAY, "api", cmd, f"--server={API}", *args],
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def live_emails():
+    """The users the running Xray has, or None if it cannot be asked."""
+    try:
+        r = api("inbounduser", f"-tag={TAG}")
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0 or not r.stdout.strip().startswith("{"):
+        return None
+    try:
+        return {u.get("email", "") for u in json.loads(r.stdout).get("users", [])}
+    except ValueError:
+        return None
+
+
+def live_add(clients):
+    if not clients:
+        return True
+    # The file is read like a config: the inbound needs a port, which is otherwise ignored.
+    doc = {"inbounds": [{"tag": TAG, "listen": "127.0.0.1", "port": 1, "protocol": "vless",
+                         "settings": {"clients": clients, "decryption": "none"}}]}
+    fd, path = tempfile.mkstemp(suffix=".json", dir=ETC)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(doc, f)
+        r = api("adu", path, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    finally:
+        os.unlink(path)
+    m = re.search(r"Added (\d+) user", r.stdout + r.stderr)
+    return bool(m) and int(m.group(1)) == len(clients)
+
+
+def live_remove(emails):
+    emails = list(emails)
+    for i in range(0, len(emails), 200):
+        try:
+            api("rmu", f"-tag={TAG}", *emails[i:i + 200], timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return True
+
+
+def sync(db):
+    """Config file and the running Xray both get exactly the active users."""
+    clients = wanted_clients(db)
+    changed = write_config(clients)
+    have = live_emails()
+    if have is None:
+        # Xray is not answering; it reads the file when it starts.
+        if changed:
+            restart(db)
+        return changed
+    want = {c["email"]: c for c in clients}
+    extra = [e for e in have if e not in want]
+    missing = [c for e, c in want.items() if e not in have]
+    live_remove(extra)
+    if missing and not live_add(missing):
+        restart(db)
+    return changed or bool(missing) or bool(extra)
+
+
+def restart(db):
+    if os.environ.get("XQLVPN_NO_RESTART"):
+        return
+    collect_stats(db)  # the restart resets Xray's counters: keep them first
+    save(db)
+    subprocess.run(["systemctl", "restart", "xray"], check=True)
+    if not os.environ.get("XQLVPN_NO_WAIT"):
+        wait_listening()
+
+
+def wait_listening(seconds=15):
     """After a restart, waits until Xray accepts connections again on the VPN port."""
     import socket
     import time
+    with open(XRAY_CONFIG, encoding="utf-8") as f:
+        inbound = next(i for i in json.load(f)["inbounds"] if i.get("tag") == TAG)
     host, port = inbound.get("listen") or "::1", int(inbound.get("port", 0))
     deadline = time.time() + seconds
     while time.time() < deadline:
@@ -144,9 +304,12 @@ def wait_listening(inbound, seconds=15):
 
 
 # ------------------------------------------------------------------- traffic --
-def query_stats():
-    r = subprocess.run([XRAY, "api", "statsquery", f"--server={API}", "-pattern", "user>>>", "-reset"],
-                       capture_output=True, text=True, timeout=20)
+def query_stats(reset=True, pattern="user>>>"):
+    args = ["statsquery", "-pattern", pattern] + (["-reset"] if reset else [])
+    try:
+        r = api(*args)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     if r.returncode != 0:
         return None
     try:
@@ -161,30 +324,199 @@ def query_stats():
     return out
 
 
-def collect(db, enforce=True):
+def collect_stats(db):
     stats = query_stats()
-    changed = False
     by_email = {email(u): u for u in db["users"].values()}
     for u in db["users"].values():
-        before = (u.get("month"), u.get("over_quota"))
         rollover(u)
-        changed |= before != (u.get("month"), u.get("over_quota"))
     for e, n in (stats or {}).items():
-        if e in by_email and n:
-            by_email[e]["used"] = by_email[e].get("used", 0) + n
-            changed = True
-    need_sync = False
-    for u in db["users"].values():
-        q = u.get("quota_gb", DEFAULT_QUOTA_GB)
-        if q and u.get("used", 0) >= q * GB and not u.get("over_quota"):
-            u["over_quota"] = True
-            changed = need_sync = True
-    if changed:
-        save(db)
-    if enforce:
-        # Month rollover re-enables users; going over disables them.
-        sync(db)
+        u = by_email.get(e)
+        if u and n:
+            u["used"] = u.get("used", 0) + n
+            u["last_used"] = today().isoformat()
     return stats is not None
+
+
+def default_iface():
+    try:
+        with open("/proc/net/route") as f:
+            for line in f.readlines()[1:]:
+                p = line.split()
+                if len(p) > 2 and p[1] == "00000000":
+                    return p[0]
+    except OSError:
+        pass
+    return ""
+
+
+def iface_counters(name):
+    """(rx, tx) bytes of the network interface (the default route's if name is empty)."""
+    name = name or default_iface()
+    try:
+        with open(PROC_NET_DEV) as f:
+            for line in f:
+                dev, sep, rest = line.partition(":")
+                if sep and dev.strip() == name:
+                    v = rest.split()
+                    return int(v[0]), int(v[8])
+    except OSError:
+        pass
+    return None
+
+
+def boot_id():
+    try:
+        with open(BOOT_ID) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def count_pool(db):
+    """Adds the interface's traffic since last time to this month's total."""
+    p = db["pool"]
+    c = iface_counters(settings()["iface"])
+    if c is None:
+        return
+    rx, tx = c
+    if p.get("month") != month():
+        p.update(month=month(), bytes=0)
+    if p.get("boot") == boot_id() and rx >= p.get("rx", 0) and tx >= p.get("tx", 0):
+        p["bytes"] = p.get("bytes", 0) + (rx - p["rx"]) + (tx - p["tx"])
+    elif p.get("boot"):
+        # Rebooted: the counters started again from zero (what came before was counted).
+        p["bytes"] = p.get("bytes", 0) + rx + tx
+    # The very first reading only sets the starting point.
+    p.update(rx=rx, tx=tx, boot=boot_id())
+
+
+def prune(db):
+    t = today()
+    for name, u in list(db["users"].items()):
+        if not u.get("free") or u.get("used", 0):
+            continue
+        try:
+            if u.get("last_used"):
+                idle = (t - datetime.date.fromisoformat(u["last_used"])).days >= IDLE_DAYS
+            else:
+                idle = (t - datetime.date.fromisoformat(u.get("created") or t.isoformat())).days >= UNUSED_DAYS
+        except ValueError:
+            idle = False
+        if idle:
+            del db["users"][name]
+
+
+def enforce(db):
+    s = settings()
+    for u in db["users"].values():
+        q = quota_gb(u, s)
+        u["over_quota"] = bool(q) and u.get("used", 0) >= q * GB
+
+
+def collect(db):
+    collect_stats(db)
+    count_pool(db)
+    enforce(db)
+    prune(db)
+    save(db)
+    # Month rollover re-enables users; going over (or the pool running out) disables them.
+    sync(db)
+
+
+# ------------------------------------------------------------------ sign-up --
+def usage_reply(db, u):
+    q = quota_gb(u)
+    reply = {"ok": True, "used": u.get("used", 0), "quota": q * GB, "free": bool(u.get("free"))}
+    live = query_stats(reset=False, pattern=f"user>>>{email(u)}>>>")
+    if live:
+        reply["used"] += sum(live.values())
+    if not u.get("enabled", True):
+        reply.update(ok=False, reason="disabled")
+    elif u.get("over_quota") or (q and reply["used"] >= q * GB):
+        reply.update(ok=False, reason="used_up")
+    elif u.get("free") and pool_closed(db):
+        reply.update(ok=False, reason="pool")
+    return reply
+
+
+def signup(key):
+    """Creates the free user for key if new; returns what the app shows."""
+    fd = lock()
+    try:
+        db = load()
+        name, u = find_key(db, key)
+        if u is None:
+            if pool_closed(db):
+                return {"ok": False, "reason": "pool"}
+            name = free_name(key)
+            db["users"][name] = u = {"id": key, "free": True, "enabled": True, "month": month(),
+                                     "used": 0, "created": today().isoformat()}
+            if not live_add([{"id": key, "email": email(u), "flow": FLOW}]):
+                return {"ok": False, "reason": "busy"}
+            save(db)
+            write_config(wanted_clients(db), test=False)
+        else:
+            rollover(u)
+        return usage_reply(db, u)
+    finally:
+        unlock(fd)
+
+
+def usage(key):
+    fd = lock()
+    try:
+        db = load()
+        _, u = find_key(db, key)
+        if u is None:
+            return {"ok": False, "reason": "unknown"}
+        rollover(u)
+        return usage_reply(db, u)
+    finally:
+        unlock(fd)
+
+
+def serve():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlparse
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, code, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def key_from(self, raw):
+            k = (raw or "").strip().lower() if isinstance(raw, str) else ""
+            return k if KEY_RE.match(k) and k != SIGNUP_KEY else None
+
+        def do_POST(self):
+            if urlparse(self.path).path != "/v1/signup":
+                return self.reply(404, {"ok": False, "reason": "not_found"})
+            try:
+                n = min(int(self.headers.get("Content-Length") or 0), 4096)
+                key = self.key_from(json.loads(self.rfile.read(n) or b"{}").get("key"))
+            except (ValueError, AttributeError):
+                key = None
+            if not key:
+                return self.reply(400, {"ok": False, "reason": "bad_key"})
+            self.reply(200, signup(key))
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            if u.path != "/v1/usage":
+                return self.reply(404, {"ok": False, "reason": "not_found"})
+            key = self.key_from((parse_qs(u.query).get("key") or [""])[0])
+            if not key:
+                return self.reply(400, {"ok": False, "reason": "bad_key"})
+            self.reply(200, usage(key))
+
+        def log_message(self, *a):
+            pass  # no logs: they would list who used the VPN
+
+    ThreadingHTTPServer(SERVE, Handler).serve_forever()
 
 
 # ------------------------------------------------------------------- commands --
@@ -192,25 +524,50 @@ def fmt_gb(n):
     return f"{n / GB:.2f}"
 
 
+def state_text(db, u):
+    if not u.get("enabled", True):
+        return "停用"
+    if u.get("over_quota"):
+        return "超额"
+    if u.get("free") and pool_closed(db):
+        return "免费总量已满"
+    return "正常"
+
+
+def write_settings(key, value):
+    s = {}
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            s = json.load(f)
+    except FileNotFoundError:
+        pass
+    s[key] = value
+    with open(os.open(SETTINGS, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(s, f, indent=2)
+        f.write("\n")
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__)
         return 0
     cmd, args = argv[0], argv[1:]
+    if cmd == "serve":
+        serve()
+        return 0
     fd = lock()
     db = load()
     if cmd == "add":
         if not args:
             sys.exit("用法：xqlvpn add 名字 [--quota GB]")
         name = args[0]
-        if name in db["users"]:
-            sys.exit(f"已经有这个用户：{name}")
+        if name in db["users"] or name.startswith("free-"):
+            sys.exit(f"已经有这个用户，或名字不能用：{name}")
         quota = DEFAULT_QUOTA_GB
         if "--quota" in args:
             quota = int(args[args.index("--quota") + 1])
         db["users"][name] = {"id": str(uuid.uuid4()), "quota_gb": quota, "enabled": True,
-                             "month": month(), "used": 0,
-                             "created": datetime.date.today().isoformat()}
+                             "month": month(), "used": 0, "created": today().isoformat()}
         save(db)
         sync(db)
         print(db["users"][name]["id"])
@@ -226,46 +583,68 @@ def main(argv):
     elif cmd == "quota":
         u = user(db, args[0])
         u["quota_gb"] = int(args[1])
-        if not u["quota_gb"] or u.get("used", 0) < u["quota_gb"] * GB:
-            u["over_quota"] = False
+        enforce(db)
         save(db)
         sync(db)
     elif cmd == "key":
         print(user(db, args[0])["id"])
     elif cmd == "list":
-        collect(db, enforce=False)
-        print(f"{'名字':<12}{'本月已用 GB':>12}{'额度 GB':>9}  状态")
+        collect_stats(db)
+        count_pool(db)
+        save(db)
+        show_free = "--free" in args
+        print(f"{'名字':<20}{'本月已用 GB':>12}{'额度 GB':>9}  状态")
+        free = [u for u in db["users"].values() if u.get("free")]
         for name, u in sorted(db["users"].items()):
-            state = "停用" if not u.get("enabled", True) else ("超额" if u.get("over_quota") else "正常")
-            q = u.get("quota_gb", DEFAULT_QUOTA_GB)
-            print(f"{name:<12}{fmt_gb(u.get('used', 0)):>12}{(str(q) if q else '不限'):>9}  {state}")
+            if u.get("free") and not show_free:
+                continue
+            q = quota_gb(u)
+            print(f"{name:<20}{fmt_gb(u.get('used', 0)):>12}{(str(q) if q else '不限'):>9}  {state_text(db, u)}")
+        used_free = sum(u.get("used", 0) for u in free)
+        over = sum(1 for u in free if u.get("over_quota"))
+        print(f"免费用户 {len(free)} 人，本月共用 {fmt_gb(used_free)} GB，其中 {over} 人已用完额度")
+    elif cmd == "pool":
+        count_pool(db)
+        save(db)
+        s = settings()
+        p = db["pool"]
+        limit = max(0, s["pool_limit_gb"] - s["reserve_gb"])
+        print(f"本月（{p.get('month', month())}）服务器总流量：{fmt_gb(p.get('bytes', 0))} GB"
+              f"（网卡 {s['iface'] or default_iface()}，进+出）")
+        print(f"每月总量 {s['pool_limit_gb']} GB，预留 {s['reserve_gb']} GB，免费用户用到 {limit} GB 为止")
+        print("免费线路：" + ("已暂停，下月恢复" if pool_closed(db) else "开放"))
+    elif cmd == "set":
+        if len(args) != 2 or args[0] not in DEFAULT_SETTINGS:
+            sys.exit("用法：xqlvpn set pool_limit_gb|reserve_gb|iface|free_quota_gb 值")
+        write_settings(args[0], args[1] if args[0] == "iface" else int(args[1]))
+        enforce(db)
+        save(db)
+        sync(db)
     elif cmd == "collect":
-        ok = collect(db)
-        return 0 if ok else 1
+        collect(db)
     elif cmd == "sync":
         print("已更新" if sync(db) else "没有变化")
     elif cmd == "export":
         slim = {n: {k: u[k] for k in ("id", "quota_gb", "enabled", "created") if k in u}
-                for n, u in db["users"].items()}
+                for n, u in db["users"].items() if not u.get("free")}
         print(base64.b64encode(json.dumps(slim, ensure_ascii=False).encode()).decode())
     elif cmd == "import":
         incoming = json.loads(base64.b64decode(args[0]))
-        users = {}
+        users = {n: u for n, u in db["users"].items() if u.get("free")}
         for n, u in incoming.items():
             mine = db["users"].get(n, {})
             keep = mine if mine.get("id") == u["id"] else {}
             users[n] = {**u, "month": keep.get("month", month()), "used": keep.get("used", 0),
                         "over_quota": keep.get("over_quota", False)}
             rollover(users[n])
-            q = users[n].get("quota_gb", DEFAULT_QUOTA_GB)
-            users[n]["over_quota"] = bool(q) and users[n]["used"] >= q * GB
         db["users"] = users
+        enforce(db)
         save(db)
         print("已更新" if sync(db) else "没有变化")
     else:
         print(__doc__)
         return 2
-    os.close(fd)
+    unlock(fd)
     return 0
 
 

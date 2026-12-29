@@ -1,0 +1,11 @@
+[Unit]
+Description=肖勤立VPN: free sign-up service (127.0.0.1:10086, reached through the VPN only)
+After=xray.service
+[Service]
+ExecStart=/usr/local/sbin/xqlvpn serve
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+[Install]
+WantedBy=multi-user.target

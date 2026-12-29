@@ -43,8 +43,16 @@ func proxyOutbound(ep Endpoint, key string) map[string]any {
 	}
 }
 
-// buildConfig returns the Xray JSON config for one endpoint.
-func buildConfig(ep Endpoint, key string, mode Mode, socksPort int) ([]byte, error) {
+// buildConfig returns the Xray JSON config that sends everything to the outbound out.
+func buildConfig(out map[string]any, mode Mode, socksPort int) ([]byte, error) {
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no outbound")
+	}
+	proxy := make(map[string]any, len(out)+1)
+	for k, v := range out {
+		proxy[k] = v
+	}
+	proxy["tag"] = "proxy"
 	inbounds := []map[string]any{{
 		"tag": "socks", "listen": "127.0.0.1", "port": socksPort, "protocol": "socks",
 		"settings": map[string]any{"udp": true, "auth": "noauth"},
@@ -71,10 +79,10 @@ func buildConfig(ep Endpoint, key string, mode Mode, socksPort int) ([]byte, err
 		})
 	}
 	cfg := map[string]any{
-		"log": map[string]any{"loglevel": "error", "access": "none"},
+		"log":      map[string]any{"loglevel": "none", "access": "none"},
 		"inbounds": inbounds,
 		"outbounds": []map[string]any{
-			proxyOutbound(ep, key),
+			proxy,
 			// Xray's newer form of the old "blackhole" outbound.
 			{"tag": "block", "protocol": "freedom", "settings": map[string]any{
 				"firewall": []map[string]any{{"action": "block", "delay": 0, "logLevel": "none"}}}},
@@ -90,9 +98,6 @@ func buildConfig(ep Endpoint, key string, mode Mode, socksPort int) ([]byte, err
 		},
 		"stats":  map[string]any{},
 		"policy": map[string]any{"system": map[string]any{"statsOutboundUplink": true, "statsOutboundDownlink": true}},
-	}
-	if ep.Host == "" || key == "" {
-		return nil, fmt.Errorf("no endpoint or key")
 	}
 	return json.Marshal(cfg)
 }

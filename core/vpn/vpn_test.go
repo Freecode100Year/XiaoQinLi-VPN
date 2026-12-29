@@ -2,6 +2,7 @@ package vpn
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ const testKey = "2b7e3a1c-9d4f-4e5a-8b6c-0123456789ab"
 func TestConfigsLoad(t *testing.T) {
 	ep := Candidates(time.Now())[0]
 	for _, m := range []Mode{ModeSocks, ModeAndroid, ModeWindows} {
-		js, err := buildConfig(ep, testKey, m, 10808)
+		js, err := buildConfig(proxyOutbound(ep, testKey), m, 10808)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -21,8 +22,8 @@ func TestConfigsLoad(t *testing.T) {
 			t.Fatalf("mode %d: %v\n%s", m, err, js)
 		}
 	}
-	if _, err := buildConfig(ep, "", ModeSocks, 1); err == nil {
-		t.Fatal("empty key accepted")
+	if _, err := buildConfig(nil, ModeSocks, 1); err == nil {
+		t.Fatal("empty outbound accepted")
 	}
 }
 
@@ -56,14 +57,34 @@ func TestKeys(t *testing.T) {
 }
 
 func TestPick(t *testing.T) {
-	ep := Endpoint{}
-	if _, err := pick([]ProbeResult{{Endpoint: ep, Reachable: true, Err: ErrKey}}); err != ErrKey {
+	b := target{builtin: true}
+	if _, err := pick([]ProbeResult{{t: b, Reachable: true, Err: errors.New("x")}}); err != ErrKey {
 		t.Fatalf("reachable but refused: %v", err)
 	}
-	if _, err := pick([]ProbeResult{{Endpoint: ep, Err: ErrUnreachable}}); err != ErrUnreachable {
+	if _, err := pick([]ProbeResult{{t: b, Err: errors.New("x")}}); err != ErrUnreachable {
 		t.Fatalf("unreachable: %v", err)
 	}
-	if r, err := pick([]ProbeResult{{Endpoint: ep, Latency: 5}}); err != nil || r.Latency != 5 {
+	if _, err := pick([]ProbeResult{{t: b, Err: errors.New("x")}, {t: b, Reachable: true, Err: ErrFreeUsedUp}}); err != ErrFreeUsedUp {
+		t.Fatalf("used up: %v", err)
+	}
+	if _, err := pick([]ProbeResult{{t: b, Reachable: true, Err: ErrFreePool}}); err != ErrFreePool {
+		t.Fatalf("pool: %v", err)
+	}
+	if r, err := pick([]ProbeResult{{t: b, Err: errors.New("x")}, {t: b, Latency: 5}}); err != nil || r.Latency != 5 {
 		t.Fatal("working endpoint not picked")
+	}
+	var ne *NodeError
+	if _, err := pick([]ProbeResult{{t: target{}, Err: errors.New("dial tcp 1.2.3.4:5: i/o timeout")}}); !errors.As(err, &ne) || ne.Err.Error() != "超时" {
+		t.Fatalf("node error: %v", err)
+	}
+	if !Fatal(ErrKey) || !Fatal(ErrFreePool) || Fatal(ErrUnreachable) {
+		t.Fatal("Fatal")
+	}
+}
+
+func TestNewKey(t *testing.T) {
+	a, b := NewKey(), NewKey()
+	if !ValidKey(a) || a == b || a[14] != '4' {
+		t.Fatalf("%s %s", a, b)
 	}
 }

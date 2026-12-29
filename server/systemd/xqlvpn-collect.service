@@ -1,0 +1,6 @@
+[Unit]
+Description=肖勤立VPN: count traffic per user, enforce monthly quotas
+After=xray.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/xqlvpn collect
