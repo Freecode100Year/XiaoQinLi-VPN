@@ -39,8 +39,13 @@ import (
 // directoryKey checks the lists. The private half is kept on the server, never in git.
 var directoryKey = mustKey("VLB1eN17n25pUnX1Zwj859_ni7MD30HYIYAbJ5kQYus")
 
-// DirectoryName is the DNS name whose TXT record holds the list.
+// DirectoryName is the DNS name whose TXT record holds the list. Some resolvers drop
+// answers longer than a UDP packet, so the record is also published in pieces of at most
+// 350 characters: TXT "1/3:<piece>" at _p1.<DirectoryName>, "2/3:..." at _p2..., and so on.
 const DirectoryName = "_xql.freedom8964.com"
+
+// directoryPieceMax bounds the number of pieces (a record is about 900 characters).
+const directoryPieceMax = 8
 
 // directoryURLs are HTTPS copies of the record (the same one line).
 var directoryURLs = []string{
@@ -267,11 +272,15 @@ func refreshDirectory(ctx context.Context, socksPort int) bool {
 		client = &http.Client{Timeout: 15 * time.Second,
 			Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
 	} else {
-		src(lookupSystemTXT)
+		src(func(ctx context.Context) ([]string, error) { return dnsRecord(ctx, lookupSystemTXT) })
 	}
 	for _, u := range dohServers {
 		u := u
-		src(func(ctx context.Context) ([]string, error) { return lookupDoH(ctx, client, u, DirectoryName) })
+		src(func(ctx context.Context) ([]string, error) {
+			return dnsRecord(ctx, func(ctx context.Context, name string) ([]string, error) {
+				return lookupDoH(ctx, client, u, name)
+			})
+		})
 	}
 	for _, u := range directoryURLs {
 		u := u
@@ -302,8 +311,88 @@ func refreshDirectory(ctx context.Context, socksPort int) bool {
 	return best != nil && adopt(best, bestRec)
 }
 
-var lookupSystemTXT = func(ctx context.Context) ([]string, error) {
-	return net.DefaultResolver.LookupTXT(ctx, DirectoryName)
+var lookupSystemTXT = func(ctx context.Context, name string) ([]string, error) {
+	return net.DefaultResolver.LookupTXT(ctx, name)
+}
+
+// dnsRecord gets the record from one resolver: whole if it can, else from its pieces.
+func dnsRecord(ctx context.Context, lookup func(context.Context, string) ([]string, error)) ([]string, error) {
+	type answer struct {
+		recs []string
+		err  error
+	}
+	whole, first := make(chan answer, 1), make(chan answer, 1)
+	go func() { r, err := lookup(ctx, DirectoryName); whole <- answer{r, err} }()
+	go func() { r, err := lookup(ctx, "_p1."+DirectoryName); first <- answer{r, err} }()
+	w := <-whole
+	for _, r := range w.recs {
+		if strings.HasPrefix(strings.TrimSpace(r), directoryPrefix) {
+			return w.recs, nil
+		}
+	}
+	f := <-first
+	if f.err != nil {
+		if w.err != nil {
+			return nil, w.err
+		}
+		return nil, f.err
+	}
+	n, p1, ok := parsePiece(f.recs, 1)
+	if !ok {
+		return nil, errors.New("no directory record")
+	}
+	pieces := make([]string, n)
+	pieces[0] = p1
+	errs := make(chan error, n)
+	for i := 2; i <= n; i++ {
+		i := i
+		go func() {
+			r, err := lookup(ctx, fmt.Sprintf("_p%d.%s", i, DirectoryName))
+			if err == nil {
+				if m, p, ok := parsePiece(r, i); ok && m == n {
+					pieces[i-1] = p
+				} else {
+					err = fmt.Errorf("directory piece %d missing", i)
+				}
+			}
+			errs <- err
+		}()
+	}
+	for i := 2; i <= n; i++ {
+		if err := <-errs; err != nil {
+			return nil, err
+		}
+	}
+	return []string{strings.Join(pieces, "")}, nil
+}
+
+// parsePiece finds piece i ("i/n:text") among TXT answers.
+func parsePiece(recs []string, i int) (n int, text string, ok bool) {
+	for _, r := range recs {
+		var k int
+		head, body, found := strings.Cut(strings.TrimSpace(r), ":")
+		if !found {
+			continue
+		}
+		if _, err := fmt.Sscanf(head, "%d/%d", &k, &n); err == nil && k == i && n >= 1 && n <= directoryPieceMax {
+			return n, body, true
+		}
+	}
+	return 0, "", false
+}
+
+// DirectoryPieces splits a record for publishing (see DirectoryName).
+func DirectoryPieces(rec string) []string {
+	const size = 350
+	var out []string
+	for s := rec; s != ""; {
+		k := min(size, len(s))
+		out, s = append(out, s[:k]), s[k:]
+	}
+	for i := range out {
+		out[i] = fmt.Sprintf("%d/%d:%s", i+1, len(out), out[i])
+	}
+	return out
 }
 
 var dirClient = &http.Client{Timeout: 15 * time.Second}
@@ -360,15 +449,35 @@ func lookupDoH(ctx context.Context, client *http.Client, url, name string) ([]st
 	if err != nil {
 		return nil, err
 	}
-	var m dnsmessage.Message
-	if err := m.Unpack(b); err != nil {
+	// Read only the answers: some servers add records after them that the parser
+	// does not know.
+	var p dnsmessage.Parser
+	if _, err := p.Start(b); err != nil {
+		return nil, err
+	}
+	if err := p.SkipAllQuestions(); err != nil {
 		return nil, err
 	}
 	var out []string
-	for _, a := range m.Answers {
-		if t, ok := a.Body.(*dnsmessage.TXTResource); ok {
-			out = append(out, strings.Join(t.TXT, ""))
+	for {
+		h, err := p.AnswerHeader()
+		if err == dnsmessage.ErrSectionDone {
+			break
 		}
+		if err != nil {
+			return out, err
+		}
+		if h.Type != dnsmessage.TypeTXT {
+			if err := p.SkipAnswer(); err != nil {
+				return out, err
+			}
+			continue
+		}
+		t, err := p.TXTResource()
+		if err != nil {
+			return out, err
+		}
+		out = append(out, strings.Join(t.TXT, ""))
 	}
 	return out, nil
 }

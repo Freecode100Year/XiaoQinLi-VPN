@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,7 @@ func withTestDirectory(t *testing.T) ed25519.PrivateKey {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	oldKey, oldURLs, oldDoH, oldSys := directoryKey, directoryURLs, dohServers, lookupSystemTXT
 	directoryKey, directoryURLs, dohServers = pub, nil, nil
-	lookupSystemTXT = func(context.Context) ([]string, error) { return nil, os.ErrNotExist }
+	lookupSystemTXT = func(context.Context, string) ([]string, error) { return nil, os.ErrNotExist }
 	dir.Lock()
 	oldPath, oldCur := dir.path, dir.cur
 	dir.path, dir.cur = "", nil
@@ -150,5 +151,37 @@ func TestRefreshDirectoryHTTPAndDoH(t *testing.T) {
 	}
 	if RefreshDirectory(context.Background()) {
 		t.Fatal("the same list counted as a change")
+	}
+}
+
+func TestDirectoryPieces(t *testing.T) {
+	key := withTestDirectory(t)
+	rec := sign(t, key, 500, "2001:db8:a::/64")
+	pieces := DirectoryPieces(rec)
+	if len(pieces) < 2 {
+		t.Fatalf("%d pieces", len(pieces))
+	}
+	zone := map[string][]string{}
+	for i, p := range pieces {
+		if len(p) > 360 {
+			t.Fatalf("piece %d is %d long", i+1, len(p))
+		}
+		zone[fmt.Sprintf("_p%d.%s", i+1, DirectoryName)] = []string{"v=spf1 -all", p}
+	}
+	lookup := func(_ context.Context, name string) ([]string, error) { return zone[name], nil }
+	recs, err := dnsRecord(context.Background(), lookup)
+	if err != nil || len(recs) != 1 || recs[0] != rec {
+		t.Fatalf("pieces joined wrong: %v", err)
+	}
+	// The whole record wins when it is there.
+	zone[DirectoryName] = []string{rec}
+	if recs, _ := dnsRecord(context.Background(), lookup); len(recs) != 1 || recs[0] != rec {
+		t.Fatal("whole record not used")
+	}
+	// A missing piece is an error, not a broken record.
+	delete(zone, DirectoryName)
+	delete(zone, fmt.Sprintf("_p%d.%s", len(pieces), DirectoryName))
+	if _, err := dnsRecord(context.Background(), lookup); err == nil {
+		t.Fatal("missing piece not noticed")
 	}
 }

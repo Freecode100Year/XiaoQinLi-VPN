@@ -16,24 +16,40 @@ trap 'rm -rf "$(dirname "$TOOL")"' EXIT
 REC=$("$TOOL" sign "$KEY" "$SERVERS")
 echo "record: ${#REC} characters"
 
-# 1. DNS. TXT strings hold 255 characters at most, so the record goes in quoted pieces.
+# 1. DNS: the whole record at _xql, and in pieces at _p1._xql, _p2._xql, ... for resolvers that
+#    drop long answers. TXT strings hold 255 characters at most, so values go in quoted parts.
 set -a; . /root/.cloudflare-deploy.env; set +a
 API=https://api.cloudflare.com/client/v4
 auth=(-H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json")
 ZONE=$(curl -fsS "${auth[@]}" "$API/zones?name=freedom8964.com" | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"][0]["id"])')
-BODY=$(REC="$REC" python3 -c '
+record_id() { curl -fsS "${auth[@]}" "$API/zones/$ZONE/dns_records?type=TXT&name=$1" | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; print(r[0]["id"] if r else "")'; }
+put_txt() { # name value
+    local body id
+    body=$(NAME="$1" VALUE="$2" python3 -c '
 import json, os
-r = os.environ["REC"]
-print(json.dumps({"type": "TXT", "name": "_xql.freedom8964.com", "ttl": 300,
-    "content": " ".join("\"%s\"" % r[i:i+255] for i in range(0, len(r), 255)),
-    "comment": "XiaoQinLi VPN signed server list (tools/publish_directory.sh)"}))')
-ID=$(curl -fsS "${auth[@]}" "$API/zones/$ZONE/dns_records?type=TXT&name=_xql.freedom8964.com" | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; print(r[0]["id"] if r else "")')
-if [[ -n $ID ]]; then
-    curl -fsS -X PUT "${auth[@]}" "$API/zones/$ZONE/dns_records/$ID" --data "$BODY" >/dev/null
-else
-    curl -fsS -X POST "${auth[@]}" "$API/zones/$ZONE/dns_records" --data "$BODY" >/dev/null
-fi
-echo "dns: ok"
+v = os.environ["VALUE"]
+print(json.dumps({"type": "TXT", "name": os.environ["NAME"], "ttl": 300,
+    "content": " ".join("\"%s\"" % v[i:i+255] for i in range(0, len(v), 255)),
+    "comment": "XiaoQinLi VPN server list (tools/publish_directory.sh)"}))')
+    id=$(record_id "$1")
+    if [[ -n $id ]]; then
+        curl -fsS -X PUT "${auth[@]}" "$API/zones/$ZONE/dns_records/$id" --data "$body" >/dev/null
+    else
+        curl -fsS -X POST "${auth[@]}" "$API/zones/$ZONE/dns_records" --data "$body" >/dev/null
+    fi
+}
+NAME=_xql.freedom8964.com
+put_txt "$NAME" "$REC"
+i=0
+while IFS= read -r piece; do
+    i=$((i + 1))
+    put_txt "_p$i.$NAME" "$piece"
+done < <("$TOOL" pieces "$REC")
+for ((j = i + 1; j <= 8; j++)); do # pieces left over from a longer record
+    id=$(record_id "_p$j.$NAME")
+    [[ -z $id ]] || curl -fsS -X DELETE "${auth[@]}" "$API/zones/$ZONE/dns_records/$id" >/dev/null
+done
+echo "dns: ok ($i pieces)"
 
 # 2. dl.freedom8964.com (served from /srv/dl on this server).
 install -d -m 755 /srv/dl/xqlvpn

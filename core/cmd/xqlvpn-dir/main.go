@@ -3,6 +3,7 @@
 //	xqlvpn-dir genkey KEYFILE              writes a new private key, prints the public key
 //	xqlvpn-dir sign KEYFILE SERVERS.json   prints the record for the servers in the file
 //	xqlvpn-dir check RECORD-or-FILE        checks a record with the key built into the app
+//	xqlvpn-dir pieces RECORD-or-FILE       prints the record in pieces for DNS, one per line
 package main
 
 import (
@@ -58,6 +59,14 @@ func main() {
 			die(fmt.Errorf("the key does not match the app's key: %v", err))
 		}
 		fmt.Println(rec)
+	case "pieces":
+		rec := os.Args[2]
+		if b, err := os.ReadFile(rec); err == nil {
+			rec = string(b)
+		}
+		for _, p := range vpn.DirectoryPieces(strings.TrimSpace(rec)) {
+			fmt.Println(p)
+		}
 	case "check":
 		rec := os.Args[2]
 		if b, err := os.ReadFile(rec); err == nil {
