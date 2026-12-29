@@ -1,0 +1,1 @@
+-keep class net.freedom8964.xqlvpn.** { *; }

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  body { font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; margin: 0; padding: 28px 24px;
+         text-align: center; color: #212121; background: #fff; user-select: none; }
+  h1 { font-size: 28px; margin: 0 0 28px; }
+  #btn { width: 180px; height: 180px; border-radius: 50%; border: none; color: #fff; font-size: 30px;
+         font-weight: bold; cursor: pointer; background: #c62828; font-family: inherit; }
+  #btn:focus { outline: 4px solid #ffcdd2; }
+  #state { font-size: 22px; margin-top: 22px; }
+  #detail { font-size: 16px; color: #616161; margin-top: 8px; line-height: 1.6; white-space: pre-line; min-height: 52px; }
+  #keyline { font-size: 15px; color: #757575; margin-top: 26px; cursor: pointer; text-decoration: underline; }
+  #keybox { margin-top: 22px; display: none; }
+  #keybox p { font-size: 17px; margin: 0 0 8px; }
+  #key { width: 100%; box-sizing: border-box; font-size: 15px; padding: 9px; border: 1px solid #bdbdbd; border-radius: 6px; }
+  .row { display: flex; gap: 10px; margin-top: 10px; }
+  .row button { flex: 1; font-size: 17px; padding: 9px; border-radius: 6px; border: 1px solid #bdbdbd; background: #f5f5f5; cursor: pointer; font-family: inherit; }
+  #msg { color: #c62828; font-size: 15px; margin-top: 8px; min-height: 20px; }
+  #ver { position: fixed; bottom: 8px; left: 0; right: 0; font-size: 12px; color: #bdbdbd; }
+</style>
+</head>
+<body>
+<h1>肖勤立VPN</h1>
+<button id="btn">连接</button>
+<div id="state">未连接</div>
+<div id="detail"></div>
+<div id="keyline"></div>
+<div id="keybox">
+  <p>请粘贴你的密钥（向肖勤立索取）</p>
+  <input id="key" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" spellcheck="false" autocomplete="off">
+  <div class="row"><button id="paste">粘贴</button><button id="save">保存</button></div>
+  <div id="msg"></div>
+</div>
+<div id="ver"></div>
+<script>
+const $ = id => document.getElementById(id);
+let cur = { phase: "off", key: "" };
+function size(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+  return (n / 1073741824).toFixed(2) + " GB";
+}
+function showKeyBox(show) {
+  $("keybox").style.display = show ? "block" : "none";
+  $("keyline").style.display = show || !cur.key ? "none" : "block";
+  if (show) { $("key").value = ""; $("msg").textContent = ""; $("key").focus(); }
+}
+function render(s) {
+  const keyChanged = s.key !== cur.key;
+  cur = s;
+  const look = {
+    connected: ["#2e7d32", "断开", "已连接"],
+    connecting: ["#ef6c00", "连接中", "正在挑选最快的线路…"],
+    reconnecting: ["#ef6c00", "连接中", "线路中断，正在重新连接…"],
+  }[s.phase] || ["#c62828", "连接", "未连接"];
+  $("btn").style.background = look[0];
+  $("btn").textContent = look[1];
+  $("state").textContent = look[2];
+  $("detail").textContent = s.phase === "connected"
+    ? "线路：" + s.server + (s.latency > 0 ? "　延迟 " + s.latency + " 毫秒" : "") +
+      "\n本次流量：上传 " + size(s.up) + "　下载 " + size(s.down)
+    : (s.phase === "off" && s.error ? s.error : "");
+  $("keyline").textContent = "密钥：" + s.key + "…　（点这里更换）";
+  if (keyChanged) showKeyBox(!s.key);
+  $("ver").textContent = "版本 " + s.version;
+}
+$("btn").onclick = () => {
+  if (cur.phase !== "off") return xqlDisconnect();
+  if (!cur.key) { showKeyBox(true); $("msg").textContent = "请先填写密钥"; return; }
+  xqlConnect();
+};
+$("keyline").onclick = () => showKeyBox(true);
+$("paste").onclick = async () => {
+  try { $("key").value = await navigator.clipboard.readText(); } catch (e) { $("key").focus(); document.execCommand("paste"); }
+};
+$("save").onclick = async () => {
+  const err = await xqlSaveKey($("key").value);
+  if (err) { $("msg").textContent = err; return; }
+  showKeyBox(false);
+};
+$("key").onkeydown = e => { if (e.key === "Enter") $("save").onclick(); };
+xqlState().then(s => { cur.key = "\u0000"; render(s); });
+</script>
+</body>
+</html>
