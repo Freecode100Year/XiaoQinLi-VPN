@@ -17,6 +17,10 @@ for s in servers:
         f"{k}: {json.dumps(s[k], ensure_ascii=False) if k != 'Port' else int(s[k])}"
         for k in ("Name", "Seed", "Prefix", "Fixed", "Port", "SNI", "PublicKey", "ShortID")) + "},")
 lines += ["}", ""]
+# The key that encrypts the published server list (core/vpn/directory.go), if there is one.
+secret = "/root/.xqlvpn-directory-secret"
+if os.path.exists(secret):
+    lines += ["var directorySecret = " + json.dumps(open(secret).read().strip()), ""]
 with open(out, "w", encoding="utf-8") as f:
     f.write("\n".join(lines))
 print(out)

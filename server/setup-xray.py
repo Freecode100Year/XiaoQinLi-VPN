@@ -25,6 +25,7 @@ import sys
 import time
 
 TAG = "xqlvpn"
+LEGACY_NAMES = ["www.microsoft.com"]
 ETC = "/etc/xqlvpn"
 SIGNUP_KEY = "6f1c2a9e-4b7d-4e35-9a10-2d8c5e7f3b41"  # same as in xqlvpn and the app
 SIGNUP_OUT = "xqlvpn-signup"
@@ -61,13 +62,16 @@ def main(cfg_path, listen, port):
     if template is None:
         sys.exit("no REALITY inbound to copy the camouflage from")
     rs = template["streamSettings"]["realitySettings"]
+    # 0.2.0 was released with www.microsoft.com as the name it sends; keep accepting it.
+    # (The camouflage site answers any name the same way, so this shows nothing new.)
+    names = list(rs["serverNames"]) + [n for n in LEGACY_NAMES if n not in rs["serverNames"]]
     inbound = {
         "tag": TAG, "listen": listen, "port": port, "protocol": "vless",
         "settings": {"clients": [], "decryption": "none"},
         "streamSettings": {
             "network": "raw", "security": "reality",
             "realitySettings": {"show": False, "dest": rs.get("dest") or rs.get("target"), "xver": 0,
-                                "serverNames": rs["serverNames"], "privateKey": reality["privateKey"],
+                                "serverNames": names, "privateKey": reality["privateKey"],
                                 "shortIds": [reality["shortId"]]},
         },
         "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": True},

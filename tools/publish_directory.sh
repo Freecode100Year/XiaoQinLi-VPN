@@ -3,14 +3,16 @@
 #   DNS TXT _xql.freedom8964.com, dl.freedom8964.com/xqlvpn/directory.txt, and directory.txt
 #   in this repo (raw.githubusercontent.com + jsDelivr).
 #   tools/publish_directory.sh [SERVERS.json]     default /root/.xqlvpn-servers.json
-# Needs the private key /root/.xqlvpn-directory-key and /root/.cloudflare-deploy.env (not in git).
+# Needs the signing key /root/.xqlvpn-directory-key, core/vpn/servers_real.go (made by tools/gen_servers.py
+# with the list key /root/.xqlvpn-directory-secret) and /root/.cloudflare-deploy.env. None of them are in git.
+# The published record is encrypted: it says nothing without the app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SERVERS=${1:-/root/.xqlvpn-servers.json}
 KEY=/root/.xqlvpn-directory-key
 TOOL=$(mktemp -d)/xqlvpn-dir
 trap 'rm -rf "$(dirname "$TOOL")"' EXIT
-(cd core && go build -o "$TOOL" ./cmd/xqlvpn-dir)
+(cd core && go build -tags xqlservers -o "$TOOL" ./cmd/xqlvpn-dir) # the list key is in servers_real.go
 REC=$("$TOOL" sign "$KEY" "$SERVERS")
 echo "record: ${#REC} characters"
 

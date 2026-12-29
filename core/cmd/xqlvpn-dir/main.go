@@ -34,6 +34,9 @@ func main() {
 		die(f.Close())
 		fmt.Println(base64.RawURLEncoding.EncodeToString(pub))
 	case "sign":
+		if vpn.DirectorySecretIsPlaceholder() {
+			die(fmt.Errorf("built without the release servers: build with -tags xqlservers"))
+		}
 		if len(os.Args) < 4 {
 			die(fmt.Errorf("sign needs KEYFILE SERVERS.json"))
 		}

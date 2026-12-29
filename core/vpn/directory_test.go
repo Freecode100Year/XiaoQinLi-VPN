@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,6 +57,11 @@ func TestDirectorySignature(t *testing.T) {
 	d, err := ParseDirectory(rec + "\n")
 	if err != nil || d.Issued != 100 || d.Servers[0].Prefix != "2001:db8:5::/64" {
 		t.Fatalf("parse: %v %+v", err, d)
+	}
+	// The published record does not show the servers.
+	box, _ := base64.RawURLEncoding.DecodeString(strings.Split(strings.TrimPrefix(rec, directoryPrefix), ".")[0])
+	if strings.Contains(string(box), "2001:db8") || strings.Contains(rec, "2001") {
+		t.Fatal("the record is readable")
 	}
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 	if _, err := ParseDirectory(sign(t, other, 100, "2001:db8:5::/64")); err == nil {

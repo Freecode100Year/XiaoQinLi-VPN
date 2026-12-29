@@ -4,15 +4,20 @@ package vpn
 // (DNS TXT records and a few HTTPS mirrors). When a server's addresses are blocked it can
 // move to new ones and every installed app follows, without a new release.
 //
-// A record is "xql1." + base64url(JSON) + "." + base64url(ed25519 signature of the JSON).
-// The JSON is {"v":1,"issued":<unix seconds>,"servers":[Server...]}. A list is only taken
-// if it is signed by directoryKey and is newer than the one in use, so nobody can hand the
-// app other servers or an old list.
+// A record is "xql1." + base64url(nonce + AES-GCM ciphertext) + "." + base64url(ed25519
+// signature of those bytes). The plaintext is {"v":1,"issued":<unix seconds>,"servers":[...]}.
+// It is encrypted with directorySecret, which is built into the release apps like the
+// servers themselves (servers_real.go, not in git), so the published copies say nothing
+// to someone without the app. A list is only taken if it is signed by directoryKey and is
+// newer than the one in use, so nobody can hand the app other servers or an old list.
 
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -76,9 +81,33 @@ func SignDirectory(d Directory, key ed25519.PrivateKey) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sig := ed25519.Sign(key, js)
-	return directoryPrefix + base64.RawURLEncoding.EncodeToString(js) + "." +
+	aead, err := directoryAEAD()
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	box := aead.Seal(nonce, nonce, js, []byte(directoryPrefix))
+	sig := ed25519.Sign(key, box)
+	return directoryPrefix + base64.RawURLEncoding.EncodeToString(box) + "." +
 		base64.RawURLEncoding.EncodeToString(sig), nil
+}
+
+// DirectorySecretIsPlaceholder: this build has no real list key (not a release build).
+func DirectorySecretIsPlaceholder() bool { return strings.Trim(directorySecret, "A") == "" }
+
+func directoryAEAD() (cipher.AEAD, error) {
+	k, err := base64.RawURLEncoding.DecodeString(directorySecret)
+	if err != nil || len(k) != 32 {
+		return nil, errors.New("bad directory secret")
+	}
+	b, err := aes.NewCipher(k)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(b)
 }
 
 // ParseDirectory checks a record and returns its list.
@@ -91,13 +120,24 @@ func ParseDirectory(rec string) (*Directory, error) {
 	if len(parts) != 2 {
 		return nil, errors.New("malformed directory record")
 	}
-	js, err1 := base64.RawURLEncoding.DecodeString(parts[0])
+	box, err1 := base64.RawURLEncoding.DecodeString(parts[0])
 	sig, err2 := base64.RawURLEncoding.DecodeString(parts[1])
 	if err1 != nil || err2 != nil {
 		return nil, errors.New("malformed directory record")
 	}
-	if !ed25519.Verify(directoryKey, js, sig) {
+	if !ed25519.Verify(directoryKey, box, sig) {
 		return nil, errors.New("directory signature does not match")
+	}
+	aead, err := directoryAEAD()
+	if err != nil {
+		return nil, err
+	}
+	if len(box) < aead.NonceSize() {
+		return nil, errors.New("malformed directory record")
+	}
+	js, err := aead.Open(nil, box[:aead.NonceSize()], box[aead.NonceSize():], []byte(directoryPrefix))
+	if err != nil {
+		return nil, errors.New("directory record is for another build")
 	}
 	var d Directory
 	if err := json.Unmarshal(js, &d); err != nil {

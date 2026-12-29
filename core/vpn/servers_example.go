@@ -11,3 +11,6 @@ var builtinServers = []Server{
 		Fixed: "2001:db8:2::1", Port: 2096, SNI: "www.example.com",
 		PublicKey: "h-qnYTy0BAAMOgvYLGExOHr3L_W1wTK3E96iu2SIGfs", ShortID: "fedcba9876543210"},
 }
+
+// Placeholder key for the server list (directory.go); the release key is in servers_real.go.
+var directorySecret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
