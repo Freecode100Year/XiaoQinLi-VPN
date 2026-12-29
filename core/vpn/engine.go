@@ -462,8 +462,22 @@ func Fatal(err error) bool {
 	return errors.Is(err, ErrKey) || errors.Is(err, ErrFreeUsedUp) || errors.Is(err, ErrFreePool)
 }
 
+// usesDirectory: the built-in servers are in use, so a newer server list can help.
+func (e *Engine) usesDirectory() bool { return len(e.Nodes) == 0 && len(e.Override) == 0 }
+
 func (e *Engine) connect() error {
 	best, err := pick(probeAll(e.targets()))
+	if errors.Is(err, ErrUnreachable) && e.usesDirectory() {
+		// Every address failed: perhaps they are blocked and the servers have moved.
+		// Look for a newer signed list and, if there is one, try its addresses.
+		before := DirectoryIssued()
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		RefreshDirectory(ctx)
+		cancel()
+		if DirectoryIssued() != before {
+			best, err = pick(probeAll(e.targets()))
+		}
+	}
 	if best.Usage != nil {
 		e.mu.Lock()
 		e.usage = best.Usage
@@ -559,6 +573,11 @@ func (e *Engine) watch(ctx context.Context) {
 			} else {
 				fails++
 			}
+		}
+		// A minute after connecting (through the tunnel, past any blocking) and every 6
+		// hours, fetch the newest server list, so a later move is already known.
+		if n%10800 == 30 && e.usesDirectory() {
+			go RefreshDirectoryVia(ctx, e.SocksPort)
 		}
 		if n%150 == 3 && len(e.Nodes) == 0 {
 			if u, err := fetchUsage(e.SocksPort, e.Key); err == nil {

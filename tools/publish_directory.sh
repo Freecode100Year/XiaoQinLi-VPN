@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Signs the server list and publishes it everywhere the apps look (see core/vpn/directory.go):
+#   DNS TXT _xql.freedom8964.com, dl.freedom8964.com/xqlvpn/directory.txt, and directory.txt
+#   in this repo (raw.githubusercontent.com + jsDelivr).
+#   tools/publish_directory.sh [SERVERS.json]     default /root/.xqlvpn-servers.json
+# Needs the private key /root/.xqlvpn-directory-key and /root/.cloudflare-deploy.env (not in git).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+SERVERS=${1:-/root/.xqlvpn-servers.json}
+KEY=/root/.xqlvpn-directory-key
+TOOL=$(mktemp -d)/xqlvpn-dir
+trap 'rm -rf "$(dirname "$TOOL")"' EXIT
+(cd core && go build -o "$TOOL" ./cmd/xqlvpn-dir)
+REC=$("$TOOL" sign "$KEY" "$SERVERS")
+echo "record: ${#REC} characters"
+
+# 1. DNS. TXT strings hold 255 characters at most, so the record goes in quoted pieces.
+set -a; . /root/.cloudflare-deploy.env; set +a
+API=https://api.cloudflare.com/client/v4
+auth=(-H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json")
+ZONE=$(curl -fsS "${auth[@]}" "$API/zones?name=freedom8964.com" | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"][0]["id"])')
+BODY=$(REC="$REC" python3 -c '
+import json, os
+r = os.environ["REC"]
+print(json.dumps({"type": "TXT", "name": "_xql.freedom8964.com", "ttl": 300,
+    "content": " ".join("\"%s\"" % r[i:i+255] for i in range(0, len(r), 255)),
+    "comment": "XiaoQinLi VPN signed server list (tools/publish_directory.sh)"}))')
+ID=$(curl -fsS "${auth[@]}" "$API/zones/$ZONE/dns_records?type=TXT&name=_xql.freedom8964.com" | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; print(r[0]["id"] if r else "")')
+if [[ -n $ID ]]; then
+    curl -fsS -X PUT "${auth[@]}" "$API/zones/$ZONE/dns_records/$ID" --data "$BODY" >/dev/null
+else
+    curl -fsS -X POST "${auth[@]}" "$API/zones/$ZONE/dns_records" --data "$BODY" >/dev/null
+fi
+echo "dns: ok"
+
+# 2. dl.freedom8964.com (served from /srv/dl on this server).
+install -d -m 755 /srv/dl/xqlvpn
+printf '%s\n' "$REC" > /srv/dl/xqlvpn/directory.txt.tmp && mv /srv/dl/xqlvpn/directory.txt.tmp /srv/dl/xqlvpn/directory.txt
+chmod 644 /srv/dl/xqlvpn/directory.txt
+echo "dl: ok"
+
+# 3. The repo copy, then refresh jsDelivr's cache of it.
+printf '%s\n' "$REC" > directory.txt
+"$TOOL" check directory.txt
+if ! git diff --quiet -- directory.txt || ! git ls-files --error-unmatch directory.txt >/dev/null 2>&1; then
+    git add directory.txt
+    git commit -q -m "Server list $(date -u +%Y-%m-%dT%H:%MZ)" -- directory.txt
+    git push -q origin HEAD
+    curl -fsS "https://purge.jsdelivr.net/gh/Freecode100Year/XiaoQinLi-VPN@main/directory.txt" >/dev/null || echo "jsdelivr purge failed (its copy refreshes within 12 hours anyway)"
+fi
+echo "repo: ok"

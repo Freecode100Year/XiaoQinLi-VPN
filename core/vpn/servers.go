@@ -16,6 +16,7 @@ type Server struct {
 	SNI       string
 	PublicKey string
 	ShortID   string
+	Tag       string `json:",omitempty"` // rotation formula; "" = "ulb-line-v3" (shared with UltraLightBrowser)
 }
 
-func Servers() []Server { return builtinServers }
+// Servers() is in directory.go: a signed list from the net can replace builtinServers.

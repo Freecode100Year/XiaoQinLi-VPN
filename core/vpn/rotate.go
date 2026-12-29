@@ -64,11 +64,17 @@ func Candidates(now time.Time) []Endpoint {
 		if err != nil {
 			continue
 		}
+		tag := s.Tag
+		if tag == "" {
+			tag = "ulb-line-v3"
+		}
 		out = append(out,
-			Endpoint{s, addrFor(p, "ulb-line-v3", s.Seed, n).String(), s.Port, "today"},
-			Endpoint{s, addrFor(p, "ulb-line-v3", s.Seed, n-1).String(), s.Port, "yesterday"},
-			Endpoint{s, s.Fixed, s.Port, "fixed"},
+			Endpoint{s, addrFor(p, tag, s.Seed, n).String(), s.Port, "today"},
+			Endpoint{s, addrFor(p, tag, s.Seed, n-1).String(), s.Port, "yesterday"},
 		)
+		if s.Fixed != "" {
+			out = append(out, Endpoint{s, s.Fixed, s.Port, "fixed"})
+		}
 	}
 	return out
 }

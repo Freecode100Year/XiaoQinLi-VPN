@@ -33,6 +33,7 @@ final class Prefs {
 
     /** XQL_KEY / XQL_FREE for the built-in servers: the invited key if set, else the free key. */
     static void engineEnv(Context c, Map<String, String> env) {
+        env.put("XQL_DIR", c.getFilesDir().getAbsolutePath()); // newest signed server list
         String k = key(c);
         if (k.isEmpty()) {
             env.put("XQL_KEY", freeKey(c));

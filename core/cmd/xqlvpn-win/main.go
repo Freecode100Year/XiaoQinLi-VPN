@@ -90,6 +90,7 @@ func main() {
 		return
 	}
 	var err error
+	vpn.SetDataDir(dataDir()) // the newest signed server list is kept there
 	if st, err = store.Open(filepath.Join(dataDir(), "lines.json")); err != nil {
 		msg("读取线路设置失败：" + err.Error())
 		return

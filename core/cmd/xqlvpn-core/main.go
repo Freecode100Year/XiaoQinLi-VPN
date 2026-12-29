@@ -90,7 +90,9 @@ func main() {
 	key := vpn.CleanKey(os.Getenv("XQL_KEY"))
 	free := os.Getenv("XQL_FREE") == "1"
 	nodesJSON := os.Getenv("XQL_NODES")
-	for _, k := range []string{"XQL_KEY", "XQL_FREE", "XQL_NODES"} {
+	// XQL_DIR: where the newest signed server list is kept between runs.
+	vpn.SetDataDir(os.Getenv("XQL_DIR"))
+	for _, k := range []string{"XQL_KEY", "XQL_FREE", "XQL_NODES", "XQL_DIR"} {
 		os.Unsetenv(k)
 	}
 
