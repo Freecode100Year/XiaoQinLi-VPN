@@ -9,6 +9,7 @@
 - 也可以添加自己的节点：粘贴分享链接、订阅地址，或扫二维码（手机摄像头 / 相册图片；电脑可扫描屏幕、选图片或粘贴截图）
 - 支持的节点类型：VLESS（含 REALITY、XHTTP、WebSocket、gRPC、HTTPUpgrade）、VMess、Trojan、Shadowsocks、Hysteria2、SOCKS、HTTP；订阅支持通用（v2rayN / Base64）和 Clash（YAML）格式。可测速、自动选最快
 - 免费线路的服务器在美国纽约，共两台，入口地址每天自动更换（美东时间下午 4 点），更难被封锁
+- 服务器地址被封锁时，服务器可以换到新地址，应用会自动找到新地址，不用下载新版本
 - 使用 VLESS + REALITY（XTLS Vision）协议，伪装成访问普通大网站
 - 免费线路需要所在网络有 IPv6（中国大陆的手机网络和大多数家庭宽带都有）；自己的节点没有这个要求
 
@@ -47,6 +48,7 @@ Windows：
 | `core/qr`, `core/store` | 识别图片里的二维码；Windows 版的节点列表 |
 | `core/cmd/xqlvpn-core` | 命令行版核心，安卓应用以子进程运行它（连接、读链接、下载订阅、测速）；也用于测试 |
 | `core/cmd/xqlvpn-win` | Windows 程序：WebView2 窗口 + 核心 + Wintun |
+| `core/cmd/xqlvpn-dir` | 生成签名密钥、签名和检查服务器列表（`tools/publish_directory.sh` 用它） |
 | `android/` | 安卓应用（Java，VpnService） |
 | `server/` | 服务器端：`xqlvpn` 用户管理（免费注册服务、邀请用户、额度、流量统计、服务器总流量），`setup-xray.py` 给 Xray 加入 VPN 入口和注册通道 |
 | `tests/` | 服务器工具的测试 |
@@ -67,9 +69,13 @@ xqlvpn disable 名字          # 停用；enable 恢复；del 删除
 xqlvpn export | ...          # 邀请用户同步到另一台服务器：xqlvpn import <内容>
 ```
 
+服务器换地址（例如原来的地址被封锁）：改好私有 JSON 里的地址，重新运行 `tools/gen_servers.py`，然后运行 `tools/publish_directory.sh`。它把加密并签名的服务器列表发布到 DNS（`_xql.freedom8964.com` 的 TXT 记录，另有分段的 `_p1._xql…`，给只能收短记录的 DNS 用）和几个下载地址（dl.freedom8964.com、jsDelivr、GitHub 上的 `directory.txt`）。应用在所有地址都连不上时、以及连接期间每 6 小时会去取最新的列表；只接受用私钥签过名、并且比手上的更新的列表，其他人伪造不了。列表的内容是加密的，不装应用看不出服务器是哪些。
+
 ## 构建
 
-服务器的地址和参数不在公开代码里。正式版构建前用 `tools/gen_servers.py <私有 JSON>` 生成 `core/vpn/servers_real.go`，并加上 `-tags xqlservers`；不加时使用示例服务器（文档专用地址，连不上），只用于编译和测试。
+服务器的地址和参数不在公开代码里。正式版构建前用 `tools/gen_servers.py <私有 JSON>` 生成 `core/vpn/servers_real.go`（同时写入服务器列表的解密密钥），并加上 `-tags xqlservers`；不加时使用示例服务器（文档专用地址，连不上），只用于编译和测试。
+
+发布前用正式版的核心检查每个服务器地址都能连上：`XQL_KEY=<密钥> xqlvpn-core -probe`。
 
 - 安卓：`ANDROID_HOME=... GRADLE=... android/build-apk.sh release`（需要 Go、JDK 17、Android SDK 和 NDK）
 - Windows：`tools/fetch_wintun.sh`，然后在 `core/` 里 `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags xqlservers -ldflags "-H windowsgui" ./cmd/xqlvpn-win`
