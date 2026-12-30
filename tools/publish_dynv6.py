@@ -5,6 +5,12 @@
 #   tools/publish_dynv6.py <record> <pieces-file>   (pieces-file: one "i/n:..." piece per line)
 # Credentials in /root/.dynv6-credentials (zone=, http_token=). The dynv6 REST API is flaky
 # from some hosts (intermittent connection resets), so every call is retried.
+#
+# Records are updated IN PLACE (PATCH), not deleted+recreated: dynv6's ns1 lags on REST changes,
+# and deleting first leaves a window where the name has no record, which recursive resolvers
+# negative-cache. Updating in place means ns1 keeps serving the (still valid, signed) old record
+# until it syncs, while ns2/ns3 serve the new one — and the app always takes the newest valid
+# list across resolvers. Duplicate records left by earlier failed runs are pruned to one per name.
 import json, os, sys, time, urllib.request, urllib.error
 
 CREDS = "/root/.dynv6-credentials"
@@ -57,16 +63,32 @@ def main():
     for i, p in enumerate(pieces, 1):
         want[f"_p{i}._xql"] = p
 
-    # Delete every existing _xql / _pN._xql TXT (also stale pieces from a longer record), then recreate.
     _, existing = req("GET", base)
+    # Group every _xql / _pN._xql TXT record by name (there may be duplicates from failed runs).
+    by_name = {}
     for r in (existing or []):
         n = r.get("name", "")
-        if r.get("type") == "TXT" and (n == "_xql" or n.startswith("_p") and n.endswith("._xql")):
-            req("DELETE", f"{base}/{r['id']}")
+        if r.get("type") == "TXT" and (n == "_xql" or (n.startswith("_p") and n.endswith("._xql"))):
+            by_name.setdefault(n, []).append(r)
+
     for name, data in want.items():
-        st, _ = req("POST", base, {"name": name, "type": "TXT", "data": data})
-        if st != 200:
-            sys.exit(f"dynv6: create {name} -> HTTP {st}")
+        recs = by_name.pop(name, [])
+        if recs:
+            keep = recs[0]
+            if keep.get("data") != data:
+                st, _ = req("PATCH", f"{base}/{keep['id']}", {"data": data})
+                if st != 200:
+                    sys.exit(f"dynv6: patch {name} -> HTTP {st}")
+            for dup in recs[1:]:  # prune duplicates
+                req("DELETE", f"{base}/{dup['id']}")
+        else:
+            st, _ = req("POST", base, {"name": name, "type": "TXT", "data": data})
+            if st != 200:
+                sys.exit(f"dynv6: create {name} -> HTTP {st}")
+    # Delete leftover names not wanted anymore (stale pieces from a longer record, dups included).
+    for name, recs in by_name.items():
+        for r in recs:
+            req("DELETE", f"{base}/{r['id']}")
     print(f"dynv6: ok ({len(pieces)} pieces) at _xql.{zone}")
 
 
