@@ -5,3 +5,4 @@ __pycache__/
 *.apk
 core/vpn/servers_real.go
 core/vpn/servers_real_test.go
+android/keystore.properties

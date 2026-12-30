@@ -51,6 +51,15 @@ for ((j = i + 1; j <= 8; j++)); do # pieces left over from a longer record
 done
 echo "dns: ok ($i pieces)"
 
+# 1b. dynv6 neutral domain (_xql.wanmei.dynv6.net): still resolves in mainland China, where
+#     freedom8964.com is DNS-poisoned. Same record + pieces, via dynv6's REST API.
+if [[ -f /root/.dynv6-credentials ]]; then
+    PIECES=$(mktemp)
+    "$TOOL" pieces "$REC" > "$PIECES"
+    python3 -I tools/publish_dynv6.py "$REC" "$PIECES" || echo "dynv6: skipped (publish failed; other sources still updated)"
+    rm -f "$PIECES"
+fi
+
 # 2. dl.freedom8964.com (served from /srv/dl on this server).
 install -d -m 755 /srv/dl/xqlvpn
 printf '%s\n' "$REC" > /srv/dl/xqlvpn/directory.txt.tmp && mv /srv/dl/xqlvpn/directory.txt.tmp /srv/dl/xqlvpn/directory.txt

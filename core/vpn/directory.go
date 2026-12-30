@@ -39,9 +39,17 @@ import (
 // directoryKey checks the lists. The private half is kept on the server, never in git.
 var directoryKey = mustKey("VLB1eN17n25pUnX1Zwj859_ni7MD30HYIYAbJ5kQYus")
 
-// DirectoryName is the DNS name whose TXT record holds the list. Some resolvers drop
-// answers longer than a UDP packet, so the record is also published in pieces of at most
-// 350 characters: TXT "1/3:<piece>" at _p1.<DirectoryName>, "2/3:..." at _p2..., and so on.
+// directoryNames are the DNS names whose TXT records hold the same list. The app queries
+// all of them; a neutral domain (wanmei.dynv6.net) keeps working where freedom8964.com is
+// poisoned. Some resolvers drop answers longer than a UDP packet, so each record is also
+// published in pieces of at most 350 characters: TXT "1/3:<piece>" at _p1.<name>,
+// "2/3:..." at _p2.<name>, and so on.
+var directoryNames = []string{
+	"_xql.freedom8964.com",
+	"_xql.wanmei.dynv6.net",
+}
+
+// DirectoryName is the primary name (used by the publish tool's single-name mode).
 const DirectoryName = "_xql.freedom8964.com"
 
 // directoryPieceMax bounds the number of pieces (a record is about 900 characters).
@@ -272,15 +280,21 @@ func refreshDirectory(ctx context.Context, socksPort int) bool {
 		client = &http.Client{Timeout: 15 * time.Second,
 			Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
 	} else {
-		src(func(ctx context.Context) ([]string, error) { return dnsRecord(ctx, lookupSystemTXT) })
+		for _, name := range directoryNames {
+			name := name
+			src(func(ctx context.Context) ([]string, error) { return dnsRecord(ctx, name, lookupSystemTXT) })
+		}
 	}
 	for _, u := range dohServers {
 		u := u
-		src(func(ctx context.Context) ([]string, error) {
-			return dnsRecord(ctx, func(ctx context.Context, name string) ([]string, error) {
-				return lookupDoH(ctx, client, u, name)
+		for _, name := range directoryNames {
+			name := name
+			src(func(ctx context.Context) ([]string, error) {
+				return dnsRecord(ctx, name, func(ctx context.Context, n string) ([]string, error) {
+					return lookupDoH(ctx, client, u, n)
+				})
 			})
-		})
+		}
 	}
 	for _, u := range directoryURLs {
 		u := u
@@ -315,15 +329,15 @@ var lookupSystemTXT = func(ctx context.Context, name string) ([]string, error) {
 	return net.DefaultResolver.LookupTXT(ctx, name)
 }
 
-// dnsRecord gets the record from one resolver: whole if it can, else from its pieces.
-func dnsRecord(ctx context.Context, lookup func(context.Context, string) ([]string, error)) ([]string, error) {
+// dnsRecord gets the record for one name from one resolver: whole if it can, else pieces.
+func dnsRecord(ctx context.Context, name string, lookup func(context.Context, string) ([]string, error)) ([]string, error) {
 	type answer struct {
 		recs []string
 		err  error
 	}
 	whole, first := make(chan answer, 1), make(chan answer, 1)
-	go func() { r, err := lookup(ctx, DirectoryName); whole <- answer{r, err} }()
-	go func() { r, err := lookup(ctx, "_p1."+DirectoryName); first <- answer{r, err} }()
+	go func() { r, err := lookup(ctx, name); whole <- answer{r, err} }()
+	go func() { r, err := lookup(ctx, "_p1."+name); first <- answer{r, err} }()
 	w := <-whole
 	for _, r := range w.recs {
 		if strings.HasPrefix(strings.TrimSpace(r), directoryPrefix) {
@@ -347,7 +361,7 @@ func dnsRecord(ctx context.Context, lookup func(context.Context, string) ([]stri
 	for i := 2; i <= n; i++ {
 		i := i
 		go func() {
-			r, err := lookup(ctx, fmt.Sprintf("_p%d.%s", i, DirectoryName))
+			r, err := lookup(ctx, fmt.Sprintf("_p%d.%s", i, name))
 			if err == nil {
 				if m, p, ok := parsePiece(r, i); ok && m == n {
 					pieces[i-1] = p

@@ -169,19 +169,19 @@ func TestDirectoryPieces(t *testing.T) {
 		zone[fmt.Sprintf("_p%d.%s", i+1, DirectoryName)] = []string{"v=spf1 -all", p}
 	}
 	lookup := func(_ context.Context, name string) ([]string, error) { return zone[name], nil }
-	recs, err := dnsRecord(context.Background(), lookup)
+	recs, err := dnsRecord(context.Background(), DirectoryName, lookup)
 	if err != nil || len(recs) != 1 || recs[0] != rec {
 		t.Fatalf("pieces joined wrong: %v", err)
 	}
 	// The whole record wins when it is there.
 	zone[DirectoryName] = []string{rec}
-	if recs, _ := dnsRecord(context.Background(), lookup); len(recs) != 1 || recs[0] != rec {
+	if recs, _ := dnsRecord(context.Background(), DirectoryName, lookup); len(recs) != 1 || recs[0] != rec {
 		t.Fatal("whole record not used")
 	}
 	// A missing piece is an error, not a broken record.
 	delete(zone, DirectoryName)
 	delete(zone, fmt.Sprintf("_p%d.%s", len(pieces), DirectoryName))
-	if _, err := dnsRecord(context.Background(), lookup); err == nil {
+	if _, err := dnsRecord(context.Background(), DirectoryName, lookup); err == nil {
 		t.Fatal("missing piece not noticed")
 	}
 }

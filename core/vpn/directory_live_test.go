@@ -30,16 +30,16 @@ func TestLiveDirectorySources(t *testing.T) {
 		}
 		t.Errorf("%s: no valid list in %d answers", name, len(recs))
 	}
-	recs, err := dnsRecord(ctx, lookupSystemTXT)
+	recs, err := dnsRecord(ctx, DirectoryName, lookupSystemTXT)
 	check("system DNS", recs, err)
 	for _, u := range dohServers {
 		u := u
-		recs, err := dnsRecord(ctx, func(ctx context.Context, name string) ([]string, error) {
+		recs, err := dnsRecord(ctx, DirectoryName, func(ctx context.Context, name string) ([]string, error) {
 			return lookupDoH(ctx, dirClient, u, name)
 		})
 		check(u, recs, err)
 		// The pieces alone must work too (for resolvers that drop the long record).
-		recs, err = dnsRecord(ctx, func(ctx context.Context, name string) ([]string, error) {
+		recs, err = dnsRecord(ctx, DirectoryName, func(ctx context.Context, name string) ([]string, error) {
 			if name == DirectoryName {
 				return nil, nil
 			}
