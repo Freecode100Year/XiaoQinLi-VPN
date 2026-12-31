@@ -9,6 +9,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
@@ -49,6 +50,20 @@ public class MainActivity extends Activity implements VpnState.Listener {
         TextView title = text(getString(R.string.app_name), 30, 0xFF212121);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
+
+        // 顶部入口：免费节点聚合站（在浏览器里打开，可获取免费订阅节点）。
+        TextView aggregator = text("免费节点聚合　vpn.freedom8964.com", 15, BLUE);
+        aggregator.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams agp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        agp.topMargin = dp(8);
+        root.addView(aggregator, agp);
+        aggregator.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://vpn.freedom8964.com")));
+            } catch (Exception e) {
+                Toast.makeText(this, "打不开浏览器", Toast.LENGTH_SHORT).show();
+            }
+        });
 
         button = text("连接", 30, Color.WHITE);
         button.setTypeface(Typeface.DEFAULT_BOLD);
