@@ -2,6 +2,8 @@
 
 # 肖勤立VPN
 
+下载安装包（APK）：https://github.com/Freecode100Year/XiaoQinLi-VPN/releases/
+
 一个按钮的 VPN：点「连接」，整台手机的网络就通过 VPN 出去。自动挑选最快的线路，线路断了会自动重连。
 
 - 支持：安卓手机（Android 8 及以上）
