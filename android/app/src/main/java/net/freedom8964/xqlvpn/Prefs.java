@@ -48,6 +48,23 @@ final class Prefs {
 
     static void setSmartRoute(Context c, boolean on) { sp(c).edit().putBoolean("smart_route", on).apply(); }
 
+    // Per-app proxy. "all" = every app through the VPN (default); "allow" = only the chosen
+    // apps; "disallow" = every app except the chosen ones.
+    static final String APP_ALL = "all", APP_ALLOW = "allow", APP_DISALLOW = "disallow";
+
+    static String appMode(Context c) { return sp(c).getString("app_mode", APP_ALL); }
+
+    static void setAppMode(Context c, String mode) { sp(c).edit().putString("app_mode", mode).apply(); }
+
+    /** The chosen app package names (meaning depends on appMode). */
+    static java.util.Set<String> appSet(Context c) {
+        return new java.util.HashSet<>(sp(c).getStringSet("app_set", java.util.Collections.emptySet()));
+    }
+
+    static void setAppSet(Context c, java.util.Set<String> pkgs) {
+        sp(c).edit().putStringSet("app_set", new java.util.HashSet<>(pkgs)).apply();
+    }
+
     static String testEndpoint(Context c) { return sp(c).getString("test_endpoint", ""); }
 
     static int testServer(Context c) { return sp(c).getInt("test_server", 1); }

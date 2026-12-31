@@ -143,9 +143,41 @@ public class XqlVpnService extends VpnService {
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
                 .setConfigureIntent(openApp());
-        b.addDisallowedApplication(getPackageName());
+        applyApps(b);
         if (Build.VERSION.SDK_INT >= 29) b.setMetered(false);
         tun = b.establish();
+    }
+
+    /** Per-app proxy: which apps' traffic goes through the tunnel. */
+    private void applyApps(Builder b) {
+        String mode = Prefs.appMode(this);
+        java.util.Set<String> apps = Prefs.appSet(this);
+        // "Only the chosen apps", with at least one that is still installed: an allow-list.
+        // Our own app is left out (not listed), so it already bypasses the tunnel.
+        if (Prefs.APP_ALLOW.equals(mode) && anyInstalled(apps)) {
+            for (String pkg : apps) addAllowed(b, pkg);
+            return;
+        }
+        // Otherwise every app goes through the tunnel, minus our own and, in "disallow" mode,
+        // the chosen apps. (allowAllowedApplication and addDisallowedApplication cannot be mixed.)
+        try { b.addDisallowedApplication(getPackageName()); } catch (Exception ignored) {}
+        if (Prefs.APP_DISALLOW.equals(mode)) {
+            for (String pkg : apps) {
+                if (pkg.equals(getPackageName())) continue;
+                try { b.addDisallowedApplication(pkg); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private void addAllowed(Builder b, String pkg) {
+        try { b.addAllowedApplication(pkg); } catch (Exception ignored) {}
+    }
+
+    private boolean anyInstalled(java.util.Set<String> apps) {
+        for (String pkg : apps) {
+            try { getPackageManager().getApplicationInfo(pkg, 0); return true; } catch (Exception ignored) {}
+        }
+        return false;
     }
 
     /** Reads the engine's lines until it exits. */

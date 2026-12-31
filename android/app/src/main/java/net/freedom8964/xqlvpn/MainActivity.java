@@ -29,7 +29,7 @@ public class MainActivity extends Activity implements VpnState.Listener {
     private static final int REQ_VPN = 1;
     static final int RED = 0xFFC62828, GREEN = 0xFF2E7D32, GREY = 0xFF757575, AMBER = 0xFFEF6C00, BLUE = 0xFF1565C0;
 
-    private TextView button, stateText, detailText, lineText, keyText, usageText, routeText;
+    private TextView button, stateText, detailText, lineText, keyText, usageText, routeText, appsText;
     private ProgressBar usageBar;
     private LinearLayout keyBox, usageBox;
     private EditText keyInput;
@@ -93,6 +93,13 @@ public class MainActivity extends Activity implements VpnState.Listener {
         rp.topMargin = dp(14);
         root.addView(routeText, rp);
         routeText.setOnClickListener(v -> toggleRoute());
+
+        // 分应用代理：选择哪些应用走 VPN。
+        appsText = text("", 15, BLUE);
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ap.topMargin = dp(10);
+        root.addView(appsText, ap);
+        appsText.setOnClickListener(v -> startActivity(new Intent(this, AppsActivity.class)));
 
         // The invited key is optional: shown as one line, a box when changing it.
         keyText = text("", 15, GREY);
@@ -224,6 +231,13 @@ public class MainActivity extends Activity implements VpnState.Listener {
         routeText.setText(smart
                 ? "分流：智能（国内直连，国外走 VPN）· 点此切换"
                 : "分流：全局（全部走 VPN）· 点此切换");
+        String mode = Prefs.appMode(this);
+        int n = Prefs.appSet(this).size();
+        String s;
+        if (Prefs.APP_ALLOW.equals(mode)) s = "分应用：只让选中的 " + n + " 个应用走 VPN";
+        else if (Prefs.APP_DISALLOW.equals(mode)) s = "分应用：选中的 " + n + " 个应用不走 VPN";
+        else s = "分应用：全部应用都走 VPN";
+        appsText.setText(s + " · 点此设置");
     }
 
     private void toggleRoute() {
