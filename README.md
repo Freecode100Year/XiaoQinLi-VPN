@@ -2,11 +2,11 @@
 
 # 肖勤立VPN
 
-一个按钮的 VPN：点「连接」，整台手机或电脑的网络就通过 VPN 出去。自动挑选最快的线路，线路断了会自动重连。
+一个按钮的 VPN：点「连接」，整台手机的网络就通过 VPN 出去。自动挑选最快的线路，线路断了会自动重连。
 
-- 支持：安卓手机（Android 8 及以上）、Windows 10 / 11 电脑
+- 支持：安卓手机（Android 8 及以上）
 - 免费：装好就能用，不用注册、不用密钥。每台设备每月 10 GB（每台服务器分别计算），每月 1 日重置
-- 也可以添加自己的节点：粘贴分享链接、订阅地址，或扫二维码（手机摄像头 / 相册图片；电脑可扫描屏幕、选图片或粘贴截图）
+- 也可以添加自己的节点：粘贴分享链接、订阅地址，或扫二维码（手机摄像头 / 相册图片）
 - 支持的节点类型：VLESS（含 REALITY、XHTTP、WebSocket、gRPC、HTTPUpgrade）、VMess、Trojan、Shadowsocks、Hysteria2、SOCKS、HTTP；订阅支持通用（v2rayN / Base64）和 Clash（YAML）格式。可测速、自动选最快
 - 免费线路的服务器在美国纽约，共两台，入口地址每天自动更换（美东时间下午 4 点），更难被封锁
 - 服务器地址被封锁时，服务器可以换到新地址，应用会自动找到新地址，不用下载新版本
@@ -15,20 +15,10 @@
 
 ## 使用方法
 
-安卓：
-
 1. 安装 APK（大多数手机选 arm64 版）
 2. 打开「肖勤立VPN」，点红色的大按钮「连接」。第一次会问「是否允许建立 VPN 连接」，点「确定」
 3. 按钮变绿就是连上了。通知栏会显示状态，点「断开」可随时关闭
 4. 想用自己的节点：点「更换线路 / 添加节点」，可以粘贴链接、扫二维码、从相册识别二维码，也可以在别的应用里把链接或二维码图片「分享」给肖勤立VPN。长按节点可以删除
-
-Windows：
-
-1. 下载 `XiaoQinLiVPN-windows-x64.zip`，解压到一个文件夹（例如桌面）
-2. 双击 `XiaoQinLiVPN.exe`，Windows 会问是否允许更改设备，点「是」（VPN 需要管理员权限来建立虚拟网卡）
-3. 点「连接」
-4. 使用期间请保持窗口打开（可以最小化）。关闭窗口就会断开
-5. 想用自己的节点：点「更换线路 / 添加节点」，粘贴链接或订阅地址；或点「扫描屏幕上的二维码」；或截图后按 Ctrl+V
 
 ## 限制与规则
 
@@ -45,9 +35,7 @@ Windows：
 |---|---|
 | `core/` | VPN 核心（Go）：挑选线路、每日地址计算、启动 Xray-core（含 TUN 全局接管） |
 | `core/vpn` | 分享链接与订阅解析（含 Clash YAML）、测速、免费注册 |
-| `core/qr`, `core/store` | 识别图片里的二维码；Windows 版的节点列表 |
 | `core/cmd/xqlvpn-core` | 命令行版核心，安卓应用以子进程运行它（连接、读链接、下载订阅、测速）；也用于测试 |
-| `core/cmd/xqlvpn-win` | Windows 程序：WebView2 窗口 + 核心 + Wintun |
 | `core/cmd/xqlvpn-dir` | 生成签名密钥、签名和检查服务器列表（`tools/publish_directory.sh` 用它） |
 | `android/` | 安卓应用（Java，VpnService） |
 | `server/` | 服务器端：`xqlvpn` 用户管理（免费注册服务、邀请用户、额度、流量统计、服务器总流量），`setup-xray.py` 给 Xray 加入 VPN 入口和注册通道 |
@@ -78,8 +66,7 @@ xqlvpn export | ...          # 邀请用户同步到另一台服务器：xqlvpn 
 发布前用正式版的核心检查每个服务器地址都能连上：`XQL_KEY=<密钥> xqlvpn-core -probe`。
 
 - 安卓：`ANDROID_HOME=... GRADLE=... android/build-apk.sh release`（需要 Go、JDK 17、Android SDK 和 NDK）
-- Windows：`tools/fetch_wintun.sh`，然后在 `core/` 里 `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags xqlservers -ldflags "-H windowsgui" ./cmd/xqlvpn-win`
 
 ## 许可证
 
-GPL-3.0。使用了 [Xray-core](https://github.com/XTLS/Xray-core)（MPL-2.0）、[go-webview2](https://github.com/jchv/go-webview2)（MIT）、[gozxing](https://github.com/makiuchi-d/gozxing)（Apache-2.0）、[screenshot](https://github.com/kbinani/screenshot)（MIT）、[ZXing](https://github.com/zxing/zxing) 与 [zxing-android-embedded](https://github.com/journeyapps/zxing-android-embedded)（Apache-2.0），Windows 版附带官方 [Wintun](https://www.wintun.net/) 驱动（按其 Prebuilt Binaries License 原样分发）。服务器的每日换地址方式与 [UltraLightBrowser](https://github.com/Freecode100Year/UltraLightBrowser) 相同。
+GPL-3.0。使用了 [Xray-core](https://github.com/XTLS/Xray-core)（MPL-2.0）、[ZXing](https://github.com/zxing/zxing) 与 [zxing-android-embedded](https://github.com/journeyapps/zxing-android-embedded)（Apache-2.0）。服务器的每日换地址方式与 [UltraLightBrowser](https://github.com/Freecode100Year/UltraLightBrowser) 相同。

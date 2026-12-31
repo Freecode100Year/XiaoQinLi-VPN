@@ -10,10 +10,6 @@ jobs:
       - run: tests/server_test.sh
       - run: go vet ./... && go test ./...
         working-directory: core
-      - name: Windows program builds
-        run: |
-          tools/fetch_wintun.sh
-          cd core && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H windowsgui" -o /tmp/XiaoQinLiVPN.exe ./cmd/xqlvpn-win
   android:
     runs-on: ubuntu-latest
     steps:

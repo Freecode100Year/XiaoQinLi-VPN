@@ -1,5 +1,3 @@
-core/cmd/xqlvpn-win/wintun.dll
-core/cmd/xqlvpn-win/wintun-LICENSE.txt
 out/
 __pycache__/
 *.apk
