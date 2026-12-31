@@ -43,6 +43,11 @@ final class Prefs {
         }
     }
 
+    /** Smart routing: mainland-China destinations go direct, the rest through the VPN. */
+    static boolean smartRoute(Context c) { return sp(c).getBoolean("smart_route", false); }
+
+    static void setSmartRoute(Context c, boolean on) { sp(c).edit().putBoolean("smart_route", on).apply(); }
+
     static String testEndpoint(Context c) { return sp(c).getString("test_endpoint", ""); }
 
     static int testServer(Context c) { return sp(c).getInt("test_server", 1); }

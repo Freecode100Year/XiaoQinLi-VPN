@@ -46,7 +46,7 @@ func TestLinksLoadInXray(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		js, err := buildConfig(n.out, ModeSocks, 10808)
+		js, err := buildConfig(n.out, ModeSocks, RouteGlobal, 10808)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +164,7 @@ proxy-groups: []
 	names := []string{}
 	for _, n := range p.Nodes {
 		names = append(names, n.Name)
-		js, _ := buildConfig(n.out, ModeSocks, 1)
+		js, _ := buildConfig(n.out, ModeSocks, RouteGlobal, 1)
 		if _, err := core.LoadConfig("json", bytes.NewReader(js)); err != nil {
 			t.Errorf("clash %s: %v", n.Name, err)
 		}

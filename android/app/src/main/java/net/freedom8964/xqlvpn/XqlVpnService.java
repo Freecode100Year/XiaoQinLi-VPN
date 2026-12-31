@@ -112,6 +112,14 @@ public class XqlVpnService extends VpnService {
             } else {
                 Prefs.engineEnv(this, pb.environment());
             }
+            // Smart routing (China direct): needs the rule files copied out of the APK.
+            if (Prefs.smartRoute(this)) {
+                String asset = GeoAssets.ensure(this);
+                if (asset != null) {
+                    pb.environment().put("XQL_ROUTE", "smart");
+                    pb.environment().put("XQL_ASSET", asset);
+                }
+            }
             pb.environment().put("XQL_SOCK", sock);
             pb.redirectErrorStream(true);
             engine = pb.start();

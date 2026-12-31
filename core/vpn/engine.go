@@ -92,6 +92,7 @@ type Engine struct {
 	Free      bool   // Key is a free key: sign it up first
 	Nodes     []Node // the user's own nodes; if set, used instead of the built-in servers
 	Mode      Mode
+	Route     Route            // global (default) or smart (China direct)
 	SocksPort int              // 0 = pick a free one
 	Override  []Endpoint       // tests: try only these built-in addresses
 	OnStatus  func(Status)     // may be nil
@@ -123,8 +124,8 @@ func freePort() int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-func startInstance(out map[string]any, mode Mode, port int) (*core.Instance, error) {
-	js, err := buildConfig(out, mode, port)
+func startInstance(out map[string]any, mode Mode, route Route, port int) (*core.Instance, error) {
+	js, err := buildConfig(out, mode, route, port)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +242,7 @@ func probeOne(t target) ProbeResult {
 		out = t.probeOut
 	}
 	port := freePort()
-	inst, err := startInstance(out, ModeSocks, port)
+	inst, err := startInstance(out, ModeSocks, RouteGlobal, port)
 	if err != nil {
 		r.Err = err
 		return r
@@ -497,7 +498,7 @@ func (e *Engine) connect() error {
 			out = pinAddress(out, pickIP(ips).String(), best.t.host)
 		}
 	}
-	inst, err := startInstance(out, e.Mode, e.SocksPort)
+	inst, err := startInstance(out, e.Mode, e.Route, e.SocksPort)
 	if err != nil {
 		return err
 	}

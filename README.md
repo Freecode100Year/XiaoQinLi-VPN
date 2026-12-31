@@ -8,6 +8,7 @@
 - 免费：装好就能用，不用注册、不用密钥。每台设备每月 10 GB（每台服务器分别计算），每月 1 日重置
 - 也可以添加自己的节点：粘贴分享链接、订阅地址，或扫二维码（手机摄像头 / 相册图片）
 - 支持的节点类型：VLESS（含 REALITY、XHTTP、WebSocket、gRPC、HTTPUpgrade）、VMess、Trojan、Shadowsocks、Hysteria2、SOCKS、HTTP；订阅支持通用（v2rayN / Base64）和 Clash（YAML）格式。可测速、自动选最快
+- 分流模式：可选「全局」（全部流量走 VPN）或「智能」（国内网站直连、国外走 VPN，更快更省流量），在主界面一键切换
 - 免费线路的服务器在美国纽约，共两台，入口地址每天自动更换（美东时间下午 4 点），更难被封锁
 - 服务器地址被封锁时，服务器可以换到新地址，应用会自动找到新地址，不用下载新版本
 - 使用 VLESS + REALITY（XTLS Vision）协议，伪装成访问普通大网站
@@ -19,6 +20,7 @@
 2. 打开「肖勤立VPN」，点红色的大按钮「连接」。第一次会问「是否允许建立 VPN 连接」，点「确定」
 3. 按钮变绿就是连上了。通知栏会显示状态，点「断开」可随时关闭
 4. 想用自己的节点：点「更换线路 / 添加节点」，可以粘贴链接、扫二维码、从相册识别二维码，也可以在别的应用里把链接或二维码图片「分享」给肖勤立VPN。长按节点可以删除
+5. 想让国内网站直连、更快更省流量：点「分流」那一行，在「全局」和「智能」之间切换（连接中切换会自动重连）
 
 ## 限制与规则
 
@@ -37,7 +39,8 @@
 | `core/vpn` | 分享链接与订阅解析（含 Clash YAML）、测速、免费注册 |
 | `core/cmd/xqlvpn-core` | 命令行版核心，安卓应用以子进程运行它（连接、读链接、下载订阅、测速）；也用于测试 |
 | `core/cmd/xqlvpn-dir` | 生成签名密钥、签名和检查服务器列表（`tools/publish_directory.sh` 用它） |
-| `android/` | 安卓应用（Java，VpnService） |
+| `core/cmd/geoassets` | 把完整的 geoip.dat / geosite.dat 精简成只含国内和内网规则（智能分流用，约 2 MB） |
+| `android/` | 安卓应用（Java，VpnService）；分流规则文件在 `android/app/src/main/assets/`，用 `tools/update_geoassets.sh` 更新 |
 | `server/` | 服务器端：`xqlvpn` 用户管理（免费注册服务、邀请用户、额度、流量统计、服务器总流量），`setup-xray.py` 给 Xray 加入 VPN 入口和注册通道 |
 | `tests/` | 服务器工具的测试 |
 

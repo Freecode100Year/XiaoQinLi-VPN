@@ -14,7 +14,7 @@ const testKey = "2b7e3a1c-9d4f-4e5a-8b6c-0123456789ab"
 func TestConfigsLoad(t *testing.T) {
 	ep := Candidates(time.Now())[0]
 	for _, m := range []Mode{ModeSocks, ModeAndroid, ModeWindows} {
-		js, err := buildConfig(proxyOutbound(ep, testKey), m, 10808)
+		js, err := buildConfig(proxyOutbound(ep, testKey), m, RouteGlobal, 10808)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -22,8 +22,36 @@ func TestConfigsLoad(t *testing.T) {
 			t.Fatalf("mode %d: %v\n%s", m, err, js)
 		}
 	}
-	if _, err := buildConfig(nil, ModeSocks, 1); err == nil {
+	if _, err := buildConfig(nil, ModeSocks, RouteGlobal, 1); err == nil {
 		t.Fatal("empty outbound accepted")
+	}
+}
+
+func TestSmartRouting(t *testing.T) {
+	ep := Candidates(time.Now())[0]
+	out := proxyOutbound(ep, testKey)
+
+	// Without the geo assets, smart falls back to global: no "direct" outbound, no geo rules.
+	geoAssetsReady = false
+	js, err := buildConfig(out, ModeAndroid, RouteSmart, 10808)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(js, []byte("geosite:cn")) || bytes.Contains(js, []byte(`"direct"`)) {
+		t.Fatalf("smart routing without assets should fall back to global:\n%s", js)
+	}
+
+	// With the assets present, smart adds the direct outbound and the China rules.
+	geoAssetsReady = true
+	defer func() { geoAssetsReady = false }()
+	js, err = buildConfig(out, ModeAndroid, RouteSmart, 10808)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"direct"`, "geosite:cn", "geoip:cn", "IPIfNonMatch"} {
+		if !bytes.Contains(js, []byte(want)) {
+			t.Fatalf("smart config missing %q:\n%s", want, js)
+		}
 	}
 }
 

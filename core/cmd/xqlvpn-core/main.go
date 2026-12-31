@@ -5,6 +5,9 @@
 //	XQL_KEY=<key> [XQL_FREE=1]   the built-in servers; XQL_FREE: the key is this device's
 //	                             free key, signed up first
 //	XQL_NODES=<JSON array of share links>   the user's own nodes instead (fastest is used)
+//	XQL_ROUTE=smart              split routing: mainland-China destinations go direct, the
+//	                             rest through the proxy (default: everything proxied)
+//	XQL_ASSET=<dir>              directory with geoip.dat/geosite.dat (needed for XQL_ROUTE=smart)
 //
 // Commands:
 //
@@ -90,9 +93,16 @@ func main() {
 	key := vpn.CleanKey(os.Getenv("XQL_KEY"))
 	free := os.Getenv("XQL_FREE") == "1"
 	nodesJSON := os.Getenv("XQL_NODES")
+	// XQL_ROUTE=smart: China direct, the rest proxied (default: everything proxied).
+	route := vpn.RouteGlobal
+	if os.Getenv("XQL_ROUTE") == "smart" {
+		route = vpn.RouteSmart
+	}
+	// XQL_ASSET: the directory with geoip.dat/geosite.dat for smart routing.
+	vpn.SetGeoAssets(os.Getenv("XQL_ASSET"))
 	// XQL_DIR: where the newest signed server list is kept between runs.
 	vpn.SetDataDir(os.Getenv("XQL_DIR"))
-	for _, k := range []string{"XQL_KEY", "XQL_FREE", "XQL_NODES", "XQL_DIR"} {
+	for _, k := range []string{"XQL_KEY", "XQL_FREE", "XQL_NODES", "XQL_ROUTE", "XQL_ASSET", "XQL_DIR"} {
 		os.Unsetenv(k)
 	}
 
@@ -166,7 +176,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	e := &vpn.Engine{Key: key, Free: free, Nodes: nodes, Mode: mode, SocksPort: *socks, Override: override}
+	e := &vpn.Engine{Key: key, Free: free, Nodes: nodes, Mode: mode, Route: route, SocksPort: *socks, Override: override}
 	var lastUsage vpn.Usage
 	e.OnStatus = func(s vpn.Status) {
 		if s.Usage != nil && *s.Usage != lastUsage {

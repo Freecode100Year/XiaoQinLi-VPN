@@ -29,7 +29,7 @@ public class MainActivity extends Activity implements VpnState.Listener {
     private static final int REQ_VPN = 1;
     static final int RED = 0xFFC62828, GREEN = 0xFF2E7D32, GREY = 0xFF757575, AMBER = 0xFFEF6C00, BLUE = 0xFF1565C0;
 
-    private TextView button, stateText, detailText, lineText, keyText, usageText;
+    private TextView button, stateText, detailText, lineText, keyText, usageText, routeText;
     private ProgressBar usageBar;
     private LinearLayout keyBox, usageBox;
     private EditText keyInput;
@@ -86,6 +86,13 @@ public class MainActivity extends Activity implements VpnState.Listener {
         change.setTextSize(18);
         change.setOnClickListener(v -> startActivity(new Intent(this, LinesActivity.class)));
         root.addView(change, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 分流模式：全局（全部走 VPN）或智能（国内网站直连，更快更省流量）。
+        routeText = text("", 15, BLUE);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rp.topMargin = dp(14);
+        root.addView(routeText, rp);
+        routeText.setOnClickListener(v -> toggleRoute());
 
         // The invited key is optional: shown as one line, a box when changing it.
         keyText = text("", 15, GREY);
@@ -212,6 +219,21 @@ public class MainActivity extends Activity implements VpnState.Listener {
         if (changed && VpnState.builtin) XqlVpnService.reconnect(this);
     }
 
+    private void renderRoute() {
+        boolean smart = Prefs.smartRoute(this);
+        routeText.setText(smart
+                ? "分流：智能（国内直连，国外走 VPN）· 点此切换"
+                : "分流：全局（全部走 VPN）· 点此切换");
+    }
+
+    private void toggleRoute() {
+        boolean smart = !Prefs.smartRoute(this);
+        Prefs.setSmartRoute(this, smart);
+        renderRoute();
+        Toast.makeText(this, smart ? "已切换到智能分流：国内网站直连" : "已切换到全局：全部流量走 VPN", Toast.LENGTH_SHORT).show();
+        if (VpnState.phase != VpnState.Phase.OFF) XqlVpnService.reconnect(this);
+    }
+
     private void toggle() {
         if (VpnState.phase != VpnState.Phase.OFF) {
             XqlVpnService.disconnect(this);
@@ -268,6 +290,7 @@ public class MainActivity extends Activity implements VpnState.Listener {
         stateText.setText(state);
         detailText.setText(detail);
 
+        renderRoute();
         Lines lines = Lines.get(this);
         boolean builtin = VpnState.phase == VpnState.Phase.OFF ? lines.builtin() : VpnState.builtin;
         lineText.setText("线路：" + (VpnState.phase == VpnState.Phase.OFF ? lines.label() : VpnState.line));

@@ -78,7 +78,7 @@ func ParseLink(link string) (Node, error) {
 
 // xrayAccepts lets Xray's own config reader check the outbound.
 func xrayAccepts(out map[string]any) error {
-	js, err := buildConfig(out, ModeSocks, 1)
+	js, err := buildConfig(out, ModeSocks, RouteGlobal, 1)
 	if err == nil {
 		_, err = core.LoadConfig("json", bytes.NewReader(js))
 	}
