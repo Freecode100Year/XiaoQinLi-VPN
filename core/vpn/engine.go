@@ -499,6 +499,11 @@ func (e *Engine) connect() error {
 		}
 	}
 	inst, err := startInstance(out, e.Mode, e.Route, e.SocksPort)
+	if err != nil && e.Route != RouteGlobal {
+		// Smart routing could not start on this device (the rule files are missing or
+		// unreadable): fall back to global so the user still gets a working connection.
+		inst, err = startInstance(out, e.Mode, RouteGlobal, e.SocksPort)
+	}
 	if err != nil {
 		return err
 	}
